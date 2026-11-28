@@ -1,56 +1,132 @@
-# Welcome to your Expo app 👋
+# 📱 Selamat Datang di Proyek Expo
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+<p align="center">
+  <img src="https://images.unsplash.com/photo-1512941937669-90a1b58e7e9b?q=80&w=1200&auto=format&fit=crop" width="100%" alt="Ilustrasi pengembangan aplikasi mobile"/>
+</p>
 
-## Get started
+<p align="center">
+  <strong>Aplikasi mobile berbasis React Native dan Expo</strong>
+</p>
 
-1. Install dependencies
+---
 
-   ```bash
-   npm install
-   ```
+## Tentang Proyek
 
-2. Start the app
+Proyek ini merupakan aplikasi mobile yang dikembangkan menggunakan **Expo** dengan framework **React Native**. Proyek dibuat menggunakan `create-expo-app` dan menggunakan Expo Router untuk sistem navigasi berbasis file.
 
-   ```bash
-   npx expo start
-   ```
+## Teknologi yang Digunakan
 
-In the output, you'll find options to open the app in a
+<p align="center">
+  <img src="https://img.shields.io/badge/Expo-000020?style=for-the-badge&logo=expo&logoColor=white" alt="Expo"/>
+  <img src="https://img.shields.io/badge/React_Native-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React Native"/>
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript"/>
+  <img src="https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js"/>
+</p>
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+- **Expo** – Mempermudah pengembangan aplikasi mobile.
+- **React Native** – Framework untuk membangun aplikasi Android dan iOS.
+- **Expo Router** – Mengelola navigasi menggunakan sistem file-based routing.
+- **TypeScript** – Membantu pengembangan dengan sistem tipe data.
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+## Struktur Pengembangan
 
-## Get a fresh project
+Pengembangan aplikasi dilakukan melalui direktori `src/app`.
 
-When you're ready, run:
+```text
+src/
+└── app/
+    ├── _layout.tsx
+    └── index.tsx
+```
+
+Struktur tersebut merupakan gambaran awal direktori aplikasi dan dapat berkembang sesuai kebutuhan.
+
+## Menjalankan Aplikasi
+
+### 1. Persiapan
+
+Pastikan perangkat telah menginstal:
+
+- Node.js
+- npm
+- Expo Go (opsional, untuk pengujian melalui perangkat)
+
+### 2. Instalasi Dependensi
+
+Jalankan perintah berikut pada terminal di direktori proyek:
+
+```bash
+npm install
+```
+
+### 3. Pengembangan Aplikasi
+
+Mulai pengembangan dengan mengubah atau menambahkan file di dalam direktori `src/app`.
+
+
+<!-- <p align="center">
+  <img src="https://images.unsplash.com/photo-1551650975-87deedd944c3?q=80&w=1000&auto=format&fit=crop" width="48%" alt="Ilustrasi desain aplikasi mobile"/>
+  <img src="https://images.unsplash.com/photo-1555774698-0b77e0d5fac6?q=80&w=1000&auto=format&fit=crop" width="48%" alt="Ilustrasi pengembangan mobile"/>
+</p>
+
+<sub>Gambar di atas merupakan ilustrasi dan bukan screenshot aplikasi yang sebenarnya.</sub> -->
+
+## Reset Proyek
+
+Jika ingin mengatur ulang proyek ke kondisi awal, jalankan:
 
 ```bash
 npm run reset-project
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+Perintah tersebut akan memindahkan file starter ke direktori `example` dan membuat direktori `src/app` baru yang kosong untuk memulai pengembangan dari awal.
 
-### Other setup steps
+## Pengembangan Tambahan
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+### ESLint
 
-## Learn more
+Untuk memeriksa kualitas dan konsistensi kode:
 
-To learn more about developing your project with Expo, look at the following resources:
+```bash
+npx expo lint
+```
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+### Unit Testing
 
-## Join the community
+Untuk mempelajari pengujian unit pada aplikasi Expo, kunjungi:
 
-Join our community of developers creating universal apps.
+[Jest Unit Testing – Expo Documentation](https://docs.expo.dev/develop/unit-testing/)
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+### TypeScript
+
+Panduan penggunaan TypeScript pada Expo dapat dilihat melalui:
+
+[TypeScript – Expo Documentation](https://docs.expo.dev/guides/typescript/)
+
+## Dokumentasi
+
+- [Expo Documentation](https://docs.expo.dev/)
+- [Expo Tutorial](https://docs.expo.dev/tutorial/introduction/)
+- [Expo Router](https://docs.expo.dev/router/introduction/)
+- [React Native Documentation](https://reactnative.dev/docs/getting-started)
+
+## Komunitas
+
+- [GitHub Expo](https://github.com/expo/expo)
+- [Discord Expo](https://chat.expo.dev)
+
+---
+
+## 🚀 Start Aplikasi
+
+Untuk menjalankan aplikasi dalam mode pengembangan, gunakan perintah berikut:
+
+```bash
+npx expo start
+```
+
+Setelah dijalankan, pilih platform yang ingin digunakan untuk membuka aplikasi:
+
+- Tekan `a` untuk membuka Android.
+- Tekan `i` untuk membuka iOS Simulator.
+- Scan QR Code menggunakan Expo Go.
