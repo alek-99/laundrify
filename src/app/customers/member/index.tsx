@@ -10,9 +10,10 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import Award from "lucide-react-native/icons/award";
 import CheckCircle2 from "lucide-react-native/icons/circle-check";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleAlert from "lucide-react-native/icons/circle-exclamation-point";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import Search from "lucide-react-native/icons/search";
@@ -81,7 +82,14 @@ const MemberCard = memo(function MemberCard({ member }: { member: SubscriptionLi
       : 0;
 
   return (
-    <View style={[styles.memberCard, { marginBottom: 12 }]}>
+    <Pressable
+      onPress={() => router.push(`/customers/member/${member.id}`)}
+      style={({ pressed }) => [
+        styles.memberCard,
+        pressed && styles.memberCardPressed,
+        { marginBottom: 12 },
+      ]}
+    >
       <View style={styles.memberTop}>
         <View style={styles.memberIcon}>
           <Award size={21} color={C.primary} />
@@ -146,12 +154,18 @@ const MemberCard = memo(function MemberCard({ member }: { member: SubscriptionLi
       </View>
 
       <View style={styles.cardFooter}>
-        <Text style={styles.priceLabel}>Harga pembelian</Text>
-        <Text style={styles.priceValue}>
-          {money(member.price_paid)}
-        </Text>
+        <View>
+          <Text style={styles.priceLabel}>Harga pembelian</Text>
+          <Text style={styles.priceValue}>
+            {money(member.price_paid)}
+          </Text>
+        </View>
+        <View style={styles.detailAction}>
+          <Text style={styles.detailActionText}>Detail & Cetak Kartu</Text>
+          <ChevronRight size={15} color={C.primary} />
+        </View>
       </View>
-    </View>
+    </Pressable>
   );
 });
 
@@ -582,6 +596,9 @@ const styles = StyleSheet.create({
     borderColor: C.border,
     padding: 14,
   },
+  memberCardPressed: {
+    opacity: 0.85,
+  },
   memberTop: {
     flexDirection: "row",
     alignItems: "center",
@@ -689,6 +706,22 @@ const styles = StyleSheet.create({
     color: C.text,
     fontSize: 12,
     fontWeight: "800",
+    marginTop: 2,
+  },
+  detailAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: C.primaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    alignSelf: "center",
+  },
+  detailActionText: {
+    color: C.primary,
+    fontSize: 11,
+    fontWeight: "700",
   },
   centerState: {
     alignItems: "center",

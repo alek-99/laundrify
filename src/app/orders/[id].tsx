@@ -1118,27 +1118,6 @@ Terima kasih! 🙏
               {order.order_date}
             </Text>
           </View>
-
-          <View
-            style={[
-              s.statusBadge,
-              {
-                backgroundColor: badge.bg,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                s.statusBadgeText,
-                {
-                  color: badge.text,
-                },
-              ]}
-            >
-              {ORDER_STATUS_LABELS[order.status] ||
-                order.status}
-            </Text>
-          </View>
         </View>
 
         <View style={s.divider} />
@@ -1323,79 +1302,6 @@ Terima kasih! 🙏
           </Pressable>
         </View>
       )}
-
-      {/* ============================================= */}
-      {/* ORDER STATUS */}
-      {/* ============================================= */}
-
-      <Text style={s.sectionHeader}>
-        STATUS PESANAN
-      </Text>
-
-      <View style={s.card}>
-        {nextStatus ? (
-          <Pressable
-            onPress={() =>
-              handleChangeStatus(nextStatus)
-            }
-            style={s.nextStatusBtn}
-          >
-            <Text style={s.nextStatusText}>
-              {NEXT_STATUS_LABEL[order.status]}
-            </Text>
-          </Pressable>
-        ) : (
-          <View style={s.doneBox}>
-            <Check
-              size={18}
-              color={UI.green}
-            />
-
-            <Text style={s.doneText}>
-              Pesanan ini sudah selesai sepenuhnya.
-            </Text>
-          </View>
-        )}
-
-        <View style={s.chipsRow}>
-          {(
-            [
-              "received",
-              "processing",
-              "ready",
-              "completed",
-            ] as OrderStatus[]
-          ).map((status) => {
-            const active =
-              order.status === status;
-
-            return (
-              <Pressable
-                key={status}
-                onPress={() =>
-                  handleChangeStatus(status)
-                }
-                disabled={active}
-                style={[
-                  s.chip,
-                  active && s.chipActive,
-                ]}
-              >
-                <Text
-                  style={[
-                    s.chipText,
-                    active && {
-                      color: UI.white,
-                    },
-                  ]}
-                >
-                  {ORDER_STATUS_LABELS[status]}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
 
       {/* ============================================= */}
       {/* ITEMS AND PAYMENT */}

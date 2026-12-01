@@ -1,6 +1,8 @@
 import { getDatabase, runExclusiveTransaction } from "../database";
-import { findOrCreateCustomer } from "../repositories/customer.repository";
-import { MemberService } from "./member.service";
+import {
+  findDuplicateCustomerByNameAndPhone,
+  findOrCreateCustomer,
+} from "../repositories/customer.repository";
 import type {
   CreateOrderInput,
   MemberPackage,
@@ -24,6 +26,7 @@ import {
   normalizeName,
   normalizePhone,
 } from "../utils/phone";
+import { MemberService } from "./member.service";
 
 type OrderTx = Parameters<Parameters<typeof runExclusiveTransaction>[1]>[0];
 
@@ -121,7 +124,19 @@ export async function createOrder(input: CreateOrderInput) {
       if (phone && !isValidPhone(phone)) {
         throw new Error("Nomor WhatsApp tidak valid (8-15 digit)");
       }
+      if (phone) {
+        const duplicateCustomer = await findDuplicateCustomerByNameAndPhone(
+          name,
+          phone,
+          tx,
+        );
 
+        if (duplicateCustomer) {
+          throw new Error(
+            `Pelanggan "${name}" dengan nomor ${phone} sudah terdaftar. Silakan pilih dari daftar pelanggan.`,
+          );
+        }
+      }
       // Otomatis simpan ke tabel customers (Laundrify v2)
       const customer = await findOrCreateCustomer(name, phone, tx);
       customerId = customer.id;
@@ -784,11 +799,11 @@ export async function deleteOrder(id: number) {
 
 export async function getOrderById(id: number): Promise<
   | (OrderWithDetails & {
-      is_manual_customer: number;
-      created_subscription?: { id: number; member_no: string; package_name: string } | null;
-      print_logs?: PrintLog[];
-      whatsapp_logs?: WhatsAppLog[];
-    })
+    is_manual_customer: number;
+    created_subscription?: { id: number; member_no: string; package_name: string } | null;
+    print_logs?: PrintLog[];
+    whatsapp_logs?: WhatsAppLog[];
+  })
   | null
 > {
   const db = await getDatabase();
@@ -813,7 +828,7 @@ export async function getOrderById(id: number): Promise<
 
   if (!order) return null;
 
-  const [items, payments, statusHistory, createdSub, printLogs, waLogs] =
+  const [items, payments, statusHistory, createdSub, printLogs, waLogs, memberUsageDetails] =
     await Promise.all([
       db.getAllAsync<OrderItem>(
         `SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC`,
@@ -839,6 +854,29 @@ export async function getOrderById(id: number): Promise<
         `SELECT * FROM whatsapp_logs WHERE order_id = ? ORDER BY created_at DESC`,
         id,
       ),
+      db.getAllAsync<{
+        subscription_id: number;
+        member_no: string;
+        package_name: string;
+        quota_kg: number;
+        used_kg: number;
+        remaining_kg: number;
+        order_kg_used: number;
+      }>(
+        `SELECT
+           u.subscription_id,
+           vsb.member_no,
+           vsb.package_name,
+           vsb.quota_kg,
+           vsb.used_kg,
+           vsb.remaining_kg,
+           COALESCE(SUM(u.kg_used), 0) AS order_kg_used
+         FROM member_usages u
+         JOIN v_subscription_balance vsb ON vsb.id = u.subscription_id
+         WHERE u.order_id = ? AND u.is_void = 0
+         GROUP BY u.subscription_id, vsb.member_no, vsb.package_name, vsb.quota_kg, vsb.used_kg, vsb.remaining_kg`,
+        id,
+      ),
     ]);
 
   const paid = payments.reduce((sum, p) => sum + p.amount, 0);
@@ -850,6 +888,7 @@ export async function getOrderById(id: number): Promise<
     paid,
     remaining: Math.max(0, order.total - paid),
     status_history: statusHistory,
+    member_usage_details: memberUsageDetails,
     created_subscription: createdSub ?? null,
     print_logs: printLogs,
     whatsapp_logs: waLogs,

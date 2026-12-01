@@ -1,4 +1,5 @@
 import * as Print from "expo-print";
+import { Image } from "react-native";
 import { getDatabase } from "../database";
 import { getAllSettings } from "../repositories/settings.repository";
 import type {
@@ -24,7 +25,7 @@ function rupiah(amount: number): string {
 export type ThermalPaperWidth = 58 | 88;
 
 export interface PrintLabelOptions {
-  labelsPerSheet?: number; // 2 atau 3 label per 1 kertas
+  labelsPerSheet?: number; 
   paperWidth?: ThermalPaperWidth;
   paperWidthMm?: ThermalPaperWidth;
   autoPaperSize?: boolean;
@@ -48,12 +49,28 @@ function resolveThermalWidth(
   return raw === 88 ? 88 : 58;
 }
 
+function isMemberOrder(order: OrderWithDetails): boolean {
+  return (
+    (order.member_usage_details?.length ?? 0) > 0 ||
+    Boolean(order.created_subscription) ||
+    order.items.some(
+      (item) =>
+        Boolean(item.paid_by_subscription_id) || item.item_type === "package",
+    )
+  );
+}
 export class PrintService {
-  // ====================================================================
-  // 1. RECEIPT (STRUK THERMAL)
-  // ====================================================================
-
   static generateReceiptHTML(
+    order: OrderWithDetails,
+    settingsMap?: Record<string, string>,
+  ): string {
+    if (isMemberOrder(order)) {
+      return PrintService.generateMemberReceiptHTML(order, settingsMap);
+    }
+    return PrintService.generateRegularReceiptHTML(order, settingsMap);
+  }
+
+  static generateMemberReceiptHTML(
     order: OrderWithDetails,
     settingsMap?: Record<string, string>,
   ): string {
@@ -92,6 +109,32 @@ export class PrintService {
       )
       .join("");
 
+    const packageUsageHTML =
+      order.member_usage_details && order.member_usage_details.length > 0
+        ? order.member_usage_details
+            .map(
+              (u) => `
+              <div style="margin: 4px 0; padding: 4px 6px; border: 1px dashed #2563eb;">
+                <div class="bold" style="color: #2563eb;">${escapeHTML(u.package_name)} (${escapeHTML(u.member_no)})</div>
+                <div class="row" style="margin: 2px 0;">
+                  <span>Terpakai:</span>
+                  <span class="bold">${u.order_kg_used} kg</span>
+                </div>
+                <div class="row" style="margin: 2px 0;">
+                  <span>Sisa Paket:</span>
+                  <span class="bold">${u.remaining_kg} kg / ${u.quota_kg} kg</span>
+                </div>
+              </div>
+            `,
+            )
+            .join("")
+        : order.created_subscription
+          ? `<div style="margin: 4px 0; padding: 4px 6px; border: 1px dashed #059669;">
+              <div class="bold" style="color: #059669;">Paket Baru: ${escapeHTML(order.created_subscription.package_name)}</div>
+              <div style="font-size: 10px;">No. Member: ${escapeHTML(order.created_subscription.member_no)}</div>
+            </div>`
+          : "";
+
     return `
       <!DOCTYPE html>
       <html>
@@ -115,6 +158,7 @@ export class PrintService {
           }
           .center { text-align: center; }
           .brand { font-size: ${paperWidth === 88 ? "18px" : "15px"}; font-weight: 900; letter-spacing: 1px; }
+          .badge { display: inline-block; margin-top: 4px; padding: 2px 6px; border: 1px solid #111; font-size: 10px; font-weight: bold; }
           .info { font-size: 10px; color: #444; margin-top: 3px; }
           .divider { border-top: 1px dashed #222; margin: 8px 0; }
           .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
@@ -126,6 +170,143 @@ export class PrintService {
       <body>
         <div class="center">
           <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
+          <div class="badge">STRUK MEMBER</div>
+          ${laundryAddress ? `<div class="info">${escapeHTML(laundryAddress)}</div>` : ""}
+          ${laundryPhone ? `<div class="info">Telp: ${escapeHTML(laundryPhone)}</div>` : ""}
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <span>No. Order:</span>
+          <span class="bold">${escapeHTML(order.order_number)}</span>
+        </div>
+        <div class="row">
+          <span>Tanggal:</span>
+          <span>${escapeHTML(order.order_date)}</span>
+        </div>
+        <div class="row">
+          <span>Pelanggan:</span>
+          <span class="bold">${escapeHTML(order.customer_name || "Pelanggan umum")}</span>
+        </div>
+        ${
+          order.customer_phone
+            ? `<div class="row"><span>No. HP:</span><span>${escapeHTML(order.customer_phone)}</span></div>`
+            : ""
+        }
+        ${
+          order.estimated_completion
+            ? `<div class="row"><span>Estimasi:</span><span>${escapeHTML(order.estimated_completion)}</span></div>`
+            : ""
+        }
+
+        <div class="divider"></div>
+
+        ${itemsHTML}
+
+        ${packageUsageHTML ? `<div class="divider"></div><div class="bold" style="margin-bottom:4px;">RINCIAN PAKET MEMBER</div>${packageUsageHTML}` : ""}
+
+        <div class="divider"></div>
+
+        <div class="row total-row">
+          <span>TOTAL:</span>
+          <span>${rupiah(order.total)}</span>
+        </div>
+        <div class="row">
+          <span>Sudah Dibayar:</span>
+          <span class="bold">${rupiah(order.paid)}</span>
+        </div>
+        <div class="row">
+          <span>Sisa Tagihan:</span>
+          <span class="bold" style="${order.remaining > 0 ? "color: #dc2626;" : "color: #16a34a;"}">
+            ${order.remaining > 0 ? rupiah(order.remaining) : "LUNAS"}
+          </span>
+        </div>
+
+        ${
+          order.notes
+            ? `<div class="divider"></div><div><b>Catatan:</b> ${escapeHTML(order.notes)}</div>`
+            : ""
+        }
+
+        <div class="divider"></div>
+
+        <div class="footer">
+          ${escapeHTML(footer).replace(/\n/g, "<br/>")}
+        </div>
+      </body>
+      </html>
+    `;
+  }
+
+  static generateRegularReceiptHTML(
+    order: OrderWithDetails,
+    settingsMap?: Record<string, string>,
+  ): string {
+    const laundryName =
+      settingsMap?.laundry_name || settingsMap?.business_name || "LAUNDRIFY";
+    const laundryPhone =
+      settingsMap?.laundry_phone || settingsMap?.business_phone || "";
+    const laundryAddress = settingsMap?.laundry_address || "";
+    const footer =
+      settingsMap?.invoice_footer ||
+      "Terima kasih atas kepercayaan Anda.\nSimpan struk ini saat pengambilan.";
+
+    const paperWidth = resolveThermalWidth(undefined, settingsMap);
+    const bodyWidth = paperWidth === 88 ? "84mm" : "54mm";
+
+    const itemsHTML = order.items
+      .map(
+        (item) => `
+        <div style="margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; font-weight: bold;">
+            <span>${escapeHTML(item.service_name)}</span>
+            <span>${rupiah(item.subtotal)}</span>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 10px; color: #555;">
+            <span>${item.quantity} ${escapeHTML(item.unit)} × ${rupiah(item.price)}</span>
+          </div>
+        </div>
+      `,
+      )
+      .join("");
+
+    return `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+        <style>
+          @page {
+            size: ${paperWidth}mm auto;
+            margin: 0;
+          }
+          * { box-sizing: border-box; }
+          body {
+            font-family: 'Courier New', Courier, monospace, sans-serif;
+            width: ${bodyWidth};
+            margin: 0 auto;
+            padding: 8px;
+            color: #111;
+            font-size: ${paperWidth === 88 ? "12px" : "11px"};
+            line-height: 1.4;
+          }
+          .center { text-align: center; }
+          .brand { font-size: ${paperWidth === 88 ? "18px" : "15px"}; font-weight: 900; letter-spacing: 1px; }
+          .badge { display: inline-block; margin-top: 4px; padding: 2px 6px; border: 1px solid #111; font-size: 10px; font-weight: bold; }
+          .info { font-size: 10px; color: #444; margin-top: 3px; }
+          .divider { border-top: 1px dashed #222; margin: 8px 0; }
+          .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
+          .bold { font-weight: bold; }
+          .total-row { font-size: ${paperWidth === 88 ? "15px" : "13px"}; font-weight: 900; margin: 8px 0; }
+          .footer { text-align: center; font-size: 10px; color: #555; margin-top: 14px; }
+        </style>
+      </head>
+      <body>
+        <div class="center">
+          <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
+          <div class="badge">STRUK REGULER</div>
           ${laundryAddress ? `<div class="info">${escapeHTML(laundryAddress)}</div>` : ""}
           ${laundryPhone ? `<div class="info">Telp: ${escapeHTML(laundryPhone)}</div>` : ""}
         </div>
@@ -165,11 +346,6 @@ export class PrintService {
           <span>Subtotal:</span>
           <span>${rupiah(order.subtotal)}</span>
         </div>
-        ${
-          order.member_discount > 0
-            ? `<div class="row" style="color: #2563eb;"><span>Diskon Kuota Member:</span><span>-${rupiah(order.member_discount)}</span></div>`
-            : ""
-        }
         ${
           order.discount > 0
             ? `<div class="row"><span>Diskon:</span><span>-${rupiah(order.discount)}</span></div>`
@@ -241,257 +417,212 @@ export class PrintService {
   // 2. LABEL (2 ATAU 3 LABEL DALAM 1 KERTAS THERMAL 58MM / 88MM + LOGO)
   // ====================================================================
 
-  static generateLabelHTML(
-    order: OrderWithDetails,
-    copies: number,
-    settingsMap?: Record<string, string>,
-    options?: PrintLabelOptions,
-  ): string {
-    const laundryName =
-      settingsMap?.laundry_name || settingsMap?.business_name || "LAUNDRIFY";
-    const laundryTagline =
-      settingsMap?.laundry_tagline || "LAUNDRY & DRY CLEAN";
+  
+static generateLabelHTML(
+  order: OrderWithDetails,
+  copies: number,
+  settingsMap?: Record<string, string>,
+  options?: PrintLabelOptions,
+): string {
+  const laundryName =
+    settingsMap?.laundry_name || settingsMap?.business_name || "PREMIUM";
+  const laundryTagline = settingsMap?.laundry_tagline || "Laundry Service";
 
-    // Ambil URL / Base64 logo dari opsi atau settings database
-    const logoUri =
-      options?.logoUri ||
-      settingsMap?.laundry_logo ||
-      settingsMap?.business_logo ||
-      settingsMap?.logo_url ||
-      settingsMap?.logo_base64 ||
-      "";
+  const logoUri =
+    Image.resolveAssetSource(require("@/assets/images/logo-remake.png"))
+      ?.uri || "";
 
-    // Otomatis 58mm atau 88mm
-    const paperWidth = resolveThermalWidth(options, settingsMap);
-    const is58mm = paperWidth === 58;
-    const printableWidth = is58mm ? "54mm" : "84mm";
+  const paperWidth = resolveThermalWidth(options, settingsMap);
+  const is58mm = paperWidth === 58;
+  const printableWidth = is58mm ? "54mm" : "84mm";
 
-    // Batasi 2 atau 3 label dalam 1 kertas untuk menghemat kertas thermal
-    const labelsPerSheet = Math.min(
-      3,
-      Math.max(2, Number(options?.labelsPerSheet ?? copies) || 3),
-    );
+  const labelsPerSheet = Math.min(
+    3,
+    Math.max(2, Number(options?.labelsPerSheet ?? copies) || 3),
+  );
 
-    const orderDateStr = order.order_date
-      ? new Date(order.order_date).toLocaleDateString("id-ID", {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        })
-      : "-";
+  const orderDateStr = order.order_date
+    ? new Date(order.order_date).toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })
+    : "-";
 
-    const itemsSummary =
-      order.items
-        ?.map((it) => `${it.service_name} (${it.quantity} ${it.unit})`)
-        .join(", ") || "-";
+  const itemsSummary =
+    order.items
+      ?.map((it) => `${it.service_name} (${it.quantity} ${it.unit})`)
+      .join(", ") || "-";
 
-    const isPaid = order.payment_status === "paid" || order.remaining <= 0;
-    const statusBayarText = isPaid
-      ? "LUNAS ✓"
-      : `BELUM LUNAS (Sisa ${rupiah(order.remaining)})`;
+  const logoHTML = logoUri
+    ? `<img src="${escapeHTML(logoUri)}" class="logo-img" alt="Logo" />`
+    : "";
 
-    // Logo HTML (Gambar logo outlet jika ada, atau ikon emblem laundry + teks)
-    const logoHTML = logoUri
-      ? `<img src="${escapeHTML(logoUri)}" class="logo-img" alt="Logo" />`
-      : `
-        <div class="logo-emblem">
-          <svg width="${is58mm ? "12" : "15"}" height="${is58mm ? "12" : "15"}" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="2" width="18" height="20" rx="3"/>
-            <circle cx="12" cy="13" r="5"/>
-            <line x1="7" y1="6" x2="7.01" y2="6"/>
-            <line x1="11" y1="6" x2="11.01" y2="6"/>
-          </svg>
-        </div>
-      `;
+  let labelsHTML = "";
 
-    let labelsHTML = "";
-
-    for (let i = 1; i <= labelsPerSheet; i++) {
-      labelsHTML += `
-        <div class="label-box">
-          <div class="label-header">
-            <div class="brand-wrap">
-              ${logoHTML}
-              <div>
-                <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
-                ${!is58mm ? `<div class="tagline">${escapeHTML(laundryTagline)}</div>` : ""}
-              </div>
+  for (let i = 1; i <= labelsPerSheet; i++) {
+    labelsHTML += `
+      <div class="label-box">
+        <div class="label-header">
+          <div class="brand-wrap">
+            ${logoHTML}
+            <div class="brand-text">
+              <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
+              <div class="tagline">${escapeHTML(laundryTagline)}</div>
             </div>
-            <span class="badge">${i}/${labelsPerSheet}</span>
-          </div>
-
-          <div class="line">
-            <span class="key">Nama:</span>
-            <span class="customer-name">${escapeHTML(order.customer_name || "Pelanggan umum")}</span>
-          </div>
-
-          <div class="line meta-row">
-            <span><span class="key">Order ID:</span> <b>${escapeHTML(order.order_number)}</b></span>
-            <span>${escapeHTML(orderDateStr)}</span>
-          </div>
-
-          <div class="line details">
-            <span class="key">Ket:</span> ${escapeHTML(itemsSummary)}
-            ${order.notes ? ` · <i>(${escapeHTML(order.notes)})</i>` : ""}
-          </div>
-
-          <div class="label-footer">
-            <span><span class="key">Telpon:</span> ${escapeHTML(order.customer_phone || "-")}</span>
-            <span class="pay-status">${escapeHTML(statusBayarText)}</span>
           </div>
         </div>
-        ${
-          i < labelsPerSheet
-            ? `<div class="cut-line"><span>✂ POTONG DI SINI</span></div>`
-            : ""
-        }
-      `;
-    }
 
-    return `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8"/>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-        <style>
-          @page {
-            size: ${paperWidth}mm auto;
-            margin: 0;
-          }
-          * { box-sizing: border-box; margin: 0; padding: 0; }
-          body {
-            font-family: Arial, Helvetica, sans-serif;
-            width: ${printableWidth};
-            margin: 0 auto;
-            padding: ${is58mm ? "2mm 1mm" : "3mm 2mm"};
-            background: #fff;
-            color: #000;
-          }
-          .sheet-wrapper {
-            width: 100%;
-            page-break-inside: avoid;
-          }
-          .label-box {
-            width: 100%;
-            border: 1.5px solid #000;
-            border-radius: 4px;
-            padding: ${is58mm ? "4px 5px" : "6px 8px"};
-            background: #fff;
-          }
-          .label-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1.2px solid #000;
-            padding-bottom: ${is58mm ? "3px" : "4px"};
-            margin-bottom: ${is58mm ? "3px" : "4px"};
-          }
-          .brand-wrap {
-            display: flex;
-            align-items: center;
-            gap: ${is58mm ? "4px" : "6px"};
-          }
-          .logo-emblem {
-            width: ${is58mm ? "18px" : "22px"};
-            height: ${is58mm ? "18px" : "22px"};
-            border-radius: 4px;
-            background: #000;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-          }
-          .logo-img {
-            width: ${is58mm ? "20px" : "26px"};
-            height: ${is58mm ? "20px" : "26px"};
-            object-fit: contain;
-            border-radius: 3px;
-            flex-shrink: 0;
-          }
-          .brand {
-            font-size: ${is58mm ? "9.5px" : "11.5px"};
-            font-weight: 900;
-            letter-spacing: 0.4px;
-            line-height: 1.1;
-          }
-          .tagline {
-            font-size: 7.5px;
-            font-weight: 700;
-            color: #333;
-            margin-top: 1px;
-          }
-          .badge {
-            border: 1px solid #000;
-            background: #000;
-            color: #fff;
-            font-size: ${is58mm ? "8px" : "9px"};
-            font-weight: 900;
-            padding: 1px 5px;
-            border-radius: 3px;
-          }
-          .line {
-            font-size: ${is58mm ? "8.5px" : "10px"};
-            line-height: 1.28;
-            margin-bottom: 2px;
-            word-break: break-word;
-          }
-          .key {
-            font-weight: 700;
-            color: #222;
-          }
-          .customer-name {
-            font-size: ${is58mm ? "10px" : "12px"};
-            font-weight: 900;
-            color: #000;
-          }
-          .meta-row {
-            display: flex;
-            justify-content: space-between;
-            gap: 4px;
-          }
-          .details {
-            border-top: 1px dashed #999;
-            padding-top: 2px;
-            margin-top: 2px;
-          }
-          .label-footer {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 4px;
-            font-size: ${is58mm ? "8px" : "9.5px"};
-            margin-top: 3px;
-            border-top: 1px solid #000;
-            padding-top: 2.5px;
-          }
-          .pay-status {
-            font-weight: 900;
-          }
-          .cut-line {
-            position: relative;
-            text-align: center;
-            margin: ${is58mm ? "4px 0" : "6px 0"};
-            border-bottom: 1px dashed #000;
-            line-height: 0.1em;
-          }
-          .cut-line span {
-            background: #fff;
-            padding: 0 5px;
-            font-size: ${is58mm ? "7px" : "8px"};
-            font-weight: 800;
-            color: #333;
-          }
-        </style>
-      </head>
-      <body>
-        <div class="sheet-wrapper">
-          ${labelsHTML}
+        <div class="field">
+          <span class="field-title">Nama</span>
+          <span class="field-colon">:</span>
+          <span class="field-value">${escapeHTML(order.customer_name || "")}</span>
         </div>
-      </body>
-      </html>
+
+        <div class="field">
+          <span class="field-title">Tgl / Bulan</span>
+          <span class="field-colon">:</span>
+          <span class="field-value">${escapeHTML(orderDateStr)}</span>
+        </div>
+
+        <div class="field field-last">
+          <span class="field-title">Ket / Jumlah</span>
+          <span class="field-colon">:</span>
+          <span class="field-value">${escapeHTML(itemsSummary)}</span>
+        </div>
+      </div>
+      ${
+        i < labelsPerSheet
+          ? `<div class="cut-line"></div>`
+          : ""
+      }
     `;
   }
+
+  return `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8"/>
+      <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+      <style>
+        @page {
+          size: ${paperWidth}mm auto;
+          margin: 0;
+        }
+
+        * {
+          box-sizing: border-box;
+          margin: 0;
+          padding: 0;
+        }
+
+        body {
+          font-family: Arial, Helvetica, sans-serif;
+          width: ${printableWidth};
+          margin: 0 auto;
+          padding: ${is58mm ? "3mm 1mm" : "4mm 2mm"};
+          background: #fff;
+          color: #1e3a8a;
+        }
+
+        .label-box {
+          width: 100%;
+          border: 1.5px solid #1e3a8a;
+          padding: ${is58mm ? "7px 6px" : "10px 10px"};
+          background: #fff;
+          border-radius: 0;
+        }
+
+        .label-header {
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          border-bottom: 1px solid #1e3a8a;
+          padding-bottom: ${is58mm ? "6px" : "8px"};
+          margin-bottom: ${is58mm ? "7px" : "10px"};
+        }
+
+        .brand-wrap {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: ${is58mm ? "6px" : "10px"};
+        }
+
+        .logo-img {
+          width: ${is58mm ? "32px" : "42px"};
+          height: ${is58mm ? "32px" : "42px"};
+          object-fit: contain;
+        }
+
+        .brand-text {
+          text-align: center;
+        }
+
+        .brand {
+          font-family: Georgia, 'Times New Roman', serif;
+          font-size: ${is58mm ? "12px" : "16px"};
+          font-weight: 900;
+          letter-spacing: 0.5px;
+          color: #1e3a8a;
+        }
+
+        .tagline {
+          font-size: ${is58mm ? "8px" : "10px"};
+          font-weight: 600;
+          color: #1e3a8a;
+          margin-top: 1px;
+        }
+
+        .field {
+          display: flex;
+          align-items: flex-start;
+          width: 100%;
+          font-size: ${is58mm ? "9px" : "12px"};
+          color: #1e3a8a;
+          margin-bottom: ${is58mm ? "8px" : "12px"};
+          min-height: ${is58mm ? "20px" : "28px"};
+        }
+
+        .field-title {
+          font-weight: 700;
+          width: ${is58mm ? "65px" : "90px"};
+          flex-shrink: 0;
+        }
+
+        .field-colon {
+          width: 8px;
+          flex-shrink: 0;
+        }
+
+        .field-value {
+          flex: 1;
+          border-bottom: 1px solid #1e3a8a;
+          min-height: ${is58mm ? "20px" : "28px"};
+          padding: 0 2px 3px;
+          font-weight: 600;
+          word-break: break-word;
+          line-height: 1.4;
+        }
+
+        .field-last {
+          margin-bottom: 0;
+        }
+
+        .cut-line {
+          border-bottom: 1px dashed #999;
+          margin: ${is58mm ? "8px 0" : "12px 0"};
+        }
+      </style>
+    </head>
+    <body>
+      ${labelsHTML}
+    </body>
+    </html>
+  `;
+}
+
 
   static async printLabel(
     order: OrderWithDetails,
@@ -786,10 +917,10 @@ export class PrintService {
       throw new Error("Langganan member tidak ditemukan");
     }
 
-    const customer = await db.getFirstAsync<{ name: string; phone: string | null }>(
-      `SELECT name, phone FROM customers WHERE id = ?`,
-      sub.customer_id,
-    );
+    const customer = await db.getFirstAsync<{
+      name: string;
+      phone: string | null;
+    }>(`SELECT name, phone FROM customers WHERE id = ?`, sub.customer_id);
 
     const usages = await db.getAllAsync<MemberUsage>(
       `SELECT * FROM member_usages WHERE subscription_id = ? AND is_void = 0 ORDER BY used_at ASC, id ASC`,
