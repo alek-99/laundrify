@@ -331,9 +331,6 @@ function SheetLabelItem({
   );
 }
 
-// =====================================================
-// PRINT LABEL MODAL
-// =====================================================
 
 interface PrintLabelModalProps {
   visible: boolean;
@@ -374,7 +371,7 @@ export function PrintLabelModal({
   const logoText =
     order?.outlet_name ||
     order?.store_name ||
-    "PREMIUM LAUNDRI";
+    "PREMIUM LAUNDRI SERVICE";
 
   const logoSubtext =
     order?.outlet_tagline ||
