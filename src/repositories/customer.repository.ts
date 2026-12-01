@@ -41,8 +41,38 @@ export async function getCustomerById(id: number) {
 }
 
 /**
- * Cari pelanggan berdasarkan nomor telepon atau nama persis.
- * Jika belum ada, otomatis simpan ke tabel customers (Laundrify v2).
+ * Cek apakah pelanggan dengan nama (case-insensitive) DAN nomor HP persis sudah ada.
+ * Jika nama sama tetapi nomor berbeda, mengembalikan null (tetap valid sebagai pelanggan baru).
+ */
+export async function findDuplicateCustomerByNameAndPhone(
+  name: string,
+  phone?: string | null,
+  dbInstance?: any,
+): Promise<Customer | null> {
+  const trimmedName = name.trim();
+  const trimmedPhone = phone?.trim() || null;
+
+  if (!trimmedName || !trimmedPhone) {
+    return null;
+  }
+
+  const db = dbInstance ?? (await getDatabase());
+  const existing = await db.getFirstAsync(
+    `SELECT * FROM customers
+     WHERE deleted_at IS NULL
+       AND LOWER(TRIM(name)) = LOWER(?)
+       AND TRIM(COALESCE(phone, '')) = ?
+     LIMIT 1`,
+    trimmedName,
+    trimmedPhone,
+  );
+
+  return (existing as Customer) ?? null;
+}
+
+/**
+ * Cari pelanggan yang persis cocok (nama dan nomor), atau buat baru jika belum ada.
+ * Jika nama sama namun nomor berbeda, akan tetap dibuatkan pelanggan baru.
  */
 export async function findOrCreateCustomer(
   name: string,
@@ -57,23 +87,28 @@ export async function findOrCreateCustomer(
     throw new Error("Nama pelanggan wajib diisi");
   }
 
-  // 1. Cari berdasarkan no HP jika ada
+  // 1. Jika nomor diisi, hanya cocokkan bila nama DAN nomor sama persis
   if (trimmedPhone) {
-    const existingByPhone = await db.getFirstAsync(
-      `SELECT * FROM customers WHERE phone = ? AND deleted_at IS NULL LIMIT 1`,
+    const exactMatch = await findDuplicateCustomerByNameAndPhone(
+      trimmedName,
       trimmedPhone,
+      db,
     );
-    if (existingByPhone) return existingByPhone as Customer;
+    if (exactMatch) return exactMatch;
+  } else {
+    // 2. Jika nomor kosong, hanya cocokkan pelanggan tanpa nomor dengan nama yang sama
+    const existingWithoutPhone = await db.getFirstAsync(
+      `SELECT * FROM customers
+       WHERE deleted_at IS NULL
+         AND name = ? COLLATE NOCASE
+         AND (phone IS NULL OR TRIM(phone) = '')
+       LIMIT 1`,
+      trimmedName,
+    );
+    if (existingWithoutPhone) return existingWithoutPhone as Customer;
   }
 
-  // 2. Cari berdasarkan nama persis (menggunakan index COLLATE NOCASE)
-  const existingByName = await db.getFirstAsync(
-    `SELECT * FROM customers WHERE name = ? COLLATE NOCASE AND deleted_at IS NULL LIMIT 1`,
-    trimmedName,
-  );
-  if (existingByName) return existingByName as Customer;
-
-  // 3. Buat baru jika belum ada
+  // 3. Buat baru jika belum ada (termasuk jika nama sama tetapi nomor berbeda)
   const result = await db.runAsync(
     `INSERT INTO customers (name, phone) VALUES (?, ?)`,
     trimmedName,

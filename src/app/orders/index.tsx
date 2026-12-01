@@ -34,38 +34,10 @@ interface StatusFilterBarProps {
 }
 
 export const StatusFilterBar = memo(function StatusFilterBar({
-  selected,
-  onSelect,
+  selected: _selected,
+  onSelect: _onSelect,
 }: StatusFilterBarProps) {
-  return (
-    <View style={styles.filterContainer}>
-      <Text style={styles.filterHeading}>FILTER STATUS</Text>
-      <View style={styles.filterRow}>
-        {ORDER_FILTER_OPTIONS.map((opt) => {
-          const active = selected === opt.value;
-          return (
-            <Pressable
-              key={opt.label}
-              onPress={() => onSelect(opt.value)}
-              style={[
-                styles.filterChip,
-                active && styles.filterChipActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.filterChipText,
-                  active && styles.filterChipTextActive,
-                ]}
-              >
-                {opt.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-    </View>
-  );
+  return null;
 });
 
 interface OrderListItemProps {
@@ -116,13 +88,7 @@ export const OrderListItem = memo(function OrderListItem({
       </View>
 
       <View style={styles.itemMetaRow}>
-        <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-          <Text style={[styles.statusBadgeText, { color: badge.text }]}>
-            {ORDER_STATUS_LABELS[order.status] || order.status}
-          </Text>
-        </View>
-
-        <View style={{ alignItems: "flex-end" }}>
+        <View style={{ alignItems: "flex-end", flex: 1 }}>
           <Text style={styles.totalText}>{money(order.total)}</Text>
           {order.member_discount > 0 && (
             <Text style={styles.memberDiscountText}>

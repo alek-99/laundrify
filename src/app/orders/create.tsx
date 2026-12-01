@@ -6,7 +6,7 @@ import Plus from "lucide-react-native/icons/plus";
 import Printer from "lucide-react-native/icons/printer";
 import Send from "lucide-react-native/icons/send";
 import Shirt from "lucide-react-native/icons/shirt";
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -20,7 +20,10 @@ import {
 import OrderItemCard from "@/components/order/OrderItemCard";
 import { CustomerPicker, type CustomerMode } from "../../components/CustomerPicker";
 import { Button, Field, Page, money } from "../../components/ui";
-import { getCustomerById } from "../../repositories/customer.repository";
+import {
+  findDuplicateCustomerByNameAndPhone,
+  getCustomerById,
+} from "../../repositories/customer.repository";
 import { getServices } from "../../repositories/service.repository";
 import { InvoiceService } from "../../services/invoice.service";
 import { MemberService } from "../../services/member.service";
@@ -109,6 +112,10 @@ export default function CreateOrder() {
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const [showErrors, setShowErrors] = useState(false);
+  const [duplicateCheck, setDuplicateCheck] = useState<{
+    key: string;
+    exists: boolean;
+  }>({ key: "", exists: false });
 
   // Membership & pilihan penggunaan
   const [activeSubscriptions, setActiveSubscriptions] = useState<
@@ -421,21 +428,65 @@ export default function CreateOrder() {
   // Validasi pelanggan
   const trimmedName = normalizeName(manualName);
   const trimmedPhone = normalizePhone(manualPhone);
+  const manualDuplicateKey =
+    customerMode === "manual" && trimmedName && trimmedPhone
+      ? `${trimmedName.toLowerCase()}::${trimmedPhone}`
+      : "";
+
+  useEffect(() => {
+    if (!manualDuplicateKey || !trimmedName || !trimmedPhone) return;
+
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const existing = await findDuplicateCustomerByNameAndPhone(
+          trimmedName,
+          trimmedPhone,
+        );
+        if (active) {
+          setDuplicateCheck({
+            key: manualDuplicateKey,
+            exists: Boolean(existing),
+          });
+        }
+      } catch {
+        if (active) {
+          setDuplicateCheck({ key: manualDuplicateKey, exists: false });
+        }
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [manualDuplicateKey, trimmedName, trimmedPhone]);
+
   const nameError =
     customerMode === "manual" && !trimmedName ? "Nama pelanggan wajib diisi." : null;
   const phoneError =
     customerMode === "manual" && trimmedPhone && !isValidPhone(trimmedPhone)
       ? "Nomor WhatsApp tidak valid (8–15 digit)."
       : null;
+  const duplicateError =
+    Boolean(manualDuplicateKey) &&
+    duplicateCheck.key === manualDuplicateKey &&
+    duplicateCheck.exists
+      ? `Pelanggan "${trimmedName}" dengan nomor ${trimmedPhone} sudah terdaftar. Gunakan nomor lain atau pilih dari daftar pelanggan.`
+      : null;
 
   const customerValid =
     customerMode === "registered"
       ? Boolean(selectedCustomer)
-      : !nameError && !phoneError && trimmedName.length <= MAX_CUSTOMER_NAME_LENGTH;
+      : !nameError &&
+        !phoneError &&
+        !duplicateError &&
+        trimmedName.length <= MAX_CUSTOMER_NAME_LENGTH;
 
   const validateForm = (): string | null => {
     if (!customerValid) {
       setShowErrors(true);
+      if (duplicateError) return duplicateError;
       return customerMode === "manual"
         ? "Lengkapi data pelanggan terlebih dahulu."
         : "Pilih pelanggan terdaftar terlebih dahulu.";
@@ -496,41 +547,40 @@ export default function CreateOrder() {
         customerMode === "registered"
           ? { customer_id: selectedCustomer!.id }
           : {
-              customer_id: null,
-              customer_name: trimmedName,
-              customer_phone: trimmedPhone,
-            };
+            customer_id: null,
+            customer_name: trimmedName,
+            customer_phone: trimmedPhone,
+          };
 
       const itemsInput = isUsingActiveMemberPackage
         ? [
-            {
-              item_type: "service" as const,
-              service_id: null,
-              package_id: null,
-              quantity: memberKg,
-              use_subscription_id: selectedSubscription!.id,
-              notes: `Potong kuota paket ${
-                selectedSubscription!.package_name || selectedSubscription!.member_no
+          {
+            item_type: "service" as const,
+            service_id: null,
+            package_id: null,
+            quantity: memberKg,
+            use_subscription_id: selectedSubscription!.id,
+            notes: `Potong kuota paket ${selectedSubscription!.package_name || selectedSubscription!.member_no
               }`,
-            },
-          ]
+          },
+        ]
         : orderItems.map((item) => ({
-            item_type: item.item_type,
-            service_id: item.service_id ?? null,
-            package_id: item.package_id ?? null,
-            quantity: item.quantity,
-            use_subscription_id: null,
-            notes: item.notes ?? null,
-          }));
+          item_type: item.item_type,
+          service_id: item.service_id ?? null,
+          package_id: item.package_id ?? null,
+          quantity: item.quantity,
+          use_subscription_id: null,
+          notes: item.notes ?? null,
+        }));
 
       const parsedPaid = Number(effectivePaidInput) || 0;
       const initialPayment =
         !isUsingActiveMemberPackage && parsedPaid > 0
           ? {
-              amount: parsedPaid,
-              method: paymentMethod,
-              notes: "Pembayaran saat order dibuat",
-            }
+            amount: parsedPaid,
+            method: paymentMethod,
+            notes: "Pembayaran saat order dibuat",
+          }
           : undefined;
 
       if (editing) {
@@ -595,6 +645,7 @@ export default function CreateOrder() {
         showErrors={showErrors}
         nameError={nameError}
         phoneError={phoneError}
+        duplicateError={duplicateError}
       />
 
       {/* PILIHAN KETIKA ADA PAKET MEMBER AKTIF */}
@@ -744,7 +795,7 @@ export default function CreateOrder() {
                   quotaAvailable={0}
                   quotaEnabled={false}
                   onQuantityChange={(qty) => handleQuantityChange(item.tempId, qty)}
-                  onToggleQuota={() => {}}
+                  onToggleQuota={() => { }}
                   onRemove={() => handleRemoveItem(item.tempId)}
                 />
               ))}

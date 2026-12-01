@@ -11,6 +11,16 @@ export type SubscriptionListRow = MemberSubscriptionWithBalance & {
   customer_phone: string | null;
 };
 
+export type MemberUsageWithOrder = MemberUsage & {
+  order_number: string | null;
+  order_date: string | null;
+};
+
+export interface SubscriptionDetailData {
+  subscription: SubscriptionListRow;
+  usages: MemberUsageWithOrder[];
+}
+
 export interface SubscriptionStats {
   total: number;
   active: number;
@@ -186,6 +196,45 @@ export class MemberService {
       `SELECT * FROM v_subscription_balance WHERE id = ?`,
       id,
     );
+  }
+
+  /**
+   * Ambil detail kartu langganan lengkap dengan data pelanggan dan riwayat pemakaian order
+   */
+  static async getSubscriptionDetail(
+    id: number,
+  ): Promise<SubscriptionDetailData | null> {
+    const db = await getDatabase();
+    const subscription = await db.getFirstAsync<SubscriptionListRow>(
+      `SELECT
+         s.*,
+         c.name AS customer_name,
+         c.phone AS customer_phone,
+         COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS used_kg,
+         s.quota_kg - COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS remaining_kg
+       FROM member_subscriptions s
+       INNER JOIN customers c ON c.id = s.customer_id
+       LEFT JOIN member_usages u ON u.subscription_id = s.id
+       WHERE s.id = ?
+       GROUP BY s.id`,
+      id,
+    );
+
+    if (!subscription) return null;
+
+    const usages = await db.getAllAsync<MemberUsageWithOrder>(
+      `SELECT
+         u.*,
+         o.order_number,
+         o.order_date
+       FROM member_usages u
+       LEFT JOIN orders o ON o.id = u.order_id
+       WHERE u.subscription_id = ? AND u.is_void = 0
+       ORDER BY u.used_at ASC, u.id ASC`,
+      id,
+    );
+
+    return { subscription, usages };
   }
 
   /**

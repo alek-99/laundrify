@@ -1,97 +1,249 @@
-import { WhatsAppService } from "./whatsapp.service";
-import type { OrderWithDetails } from "../types/database";
 import { getAllSettings } from "../repositories/settings.repository";
+import type { OrderWithDetails } from "../types/database";
+import { WhatsAppService } from "./whatsapp.service";
+
+const DIVIDER = "--------------------";
+const ZERO_WIDTH_SPACE = "\u200B";
 
 function money(amount: number): string {
   return "Rp " + (amount || 0).toLocaleString("id-ID");
 }
 
+/**
+ * Hindari pemicu formatting otomatis WhatsApp (*bold*, _italic_, ~strike~, `code`, > quote, list)
+ * di dalam teks dinamis input user tanpa mengubah tampilannya saat dibaca.
+ */
+function safePlainText(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/[*_~`]/g, (ch) => `${ch}${ZERO_WIDTH_SPACE}`)
+    .replace(/^([*\-+>]|\d+\.)(\s)/gm, `$1${ZERO_WIDTH_SPACE}$2`)
+    .trim();
+}
+
+/**
+ * Ratakan pasangan label: nilai dengan titik dua sejajar (monospace WhatsApp ```...```).
+ */
+function formatAlignedRows(rows: [string, string][]): string {
+  const maxLabelLen = rows.reduce((max, [label]) => Math.max(max, label.length), 0);
+  const body = rows
+    .map(([label, value]) => `${label.padEnd(maxLabelLen)} : ${value}`)
+    .join("\n");
+  return `\`\`\`\n${body}\n\`\`\``;
+}
+
+function isMemberOrder(order: OrderWithDetails): boolean {
+  return (
+    (order.member_usage_details?.length ?? 0) > 0 ||
+    Boolean(order.created_subscription) ||
+    order.items.some(
+      (item) => Boolean(item.paid_by_subscription_id) || item.item_type === "package",
+    )
+  );
+}
+
+function buildCommonInvoiceParts(
+  order: OrderWithDetails,
+  settingsMap?: Record<string, string>,
+) {
+  const laundryName = safePlainText(
+    settingsMap?.laundry_name || settingsMap?.business_name || "Laundrify",
+  ).toUpperCase();
+  const laundryPhone = safePlainText(
+    settingsMap?.laundry_phone || settingsMap?.business_phone || "",
+  );
+  const laundryAddress = safePlainText(settingsMap?.laundry_address || "");
+  const bankName = safePlainText(settingsMap?.bank_name || "");
+  const bankNumber = safePlainText(settingsMap?.bank_account_number || "");
+  const bankHolder = safePlainText(settingsMap?.bank_account_holder || "");
+  const footer = safePlainText(
+    settingsMap?.invoice_footer || "Terima kasih sudah mencuci di tempat kami.",
+  );
+
+  const paymentStatusIndo: Record<string, string> = {
+    paid: "LUNAS",
+    partial: "SEBAGIAN (BELUM LUNAS)",
+    unpaid: "BELUM BAYAR",
+  };
+
+  const paymentStatusLabel =
+    paymentStatusIndo[order.payment_status] ||
+    order.payment_status?.toUpperCase() ||
+    "BELUM BAYAR";
+
+  const headerLines = [`*${laundryName}*`];
+  if (laundryAddress) headerLines.push(laundryAddress);
+  if (laundryPhone) headerLines.push(`Telp/WA: ${laundryPhone}`);
+
+  const metaRows: [string, string][] = [
+    ["No. Order", safePlainText(order.order_number)],
+    ["Tanggal", safePlainText(order.order_date)],
+    ["Pelanggan", safePlainText(order.customer_name || "Pelanggan umum")],
+  ];
+  if (order.customer_phone) {
+    metaRows.push(["No. HP", safePlainText(order.customer_phone)]);
+  }
+  if (order.estimated_completion) {
+    metaRows.push(["Estimasi", safePlainText(order.estimated_completion)]);
+  }
+
+  const paymentRows: [string, string][] = [
+    ["Status Bayar", paymentStatusLabel],
+  ];
+  if (order.paid > 0) {
+    paymentRows.push(["Sudah Dibayar", money(order.paid)]);
+  }
+  if (order.remaining > 0) {
+    paymentRows.push(["Sisa Tagihan", money(order.remaining)]);
+  }
+
+  const bankLines: string[] = [];
+  if (order.remaining > 0 && bankName && bankNumber) {
+    bankLines.push(
+      "",
+      "*Pembayaran Transfer:*",
+      formatAlignedRows([
+        ["Bank", bankName],
+        ["No. Rek", bankNumber],
+        ["A.n", bankHolder || "-"],
+      ]),
+    );
+  }
+
+  return {
+    headerLines,
+    metaBlock: formatAlignedRows(metaRows),
+    paymentRows,
+    bankLines,
+    footer,
+  };
+}
+
 export class InvoiceService {
   /**
-   * Format teks invoice WhatsApp sesuai spesifikasi Laundrify v2
+   * Format teks invoice WhatsApp rata kiri dengan titik dua sejajar (monospace)
+   * dan penekanan bold pada bagian penting, memisahkan member dan reguler.
    */
   static build(order: OrderWithDetails, settingsMap?: Record<string, string>): string {
-    const laundryName =
-      settingsMap?.laundry_name || settingsMap?.business_name || "Laundrify";
-    const laundryPhone =
-      settingsMap?.laundry_phone || settingsMap?.business_phone || "";
-    const laundryAddress = settingsMap?.laundry_address || "";
-    const bankName = settingsMap?.bank_name || "";
-    const bankNumber = settingsMap?.bank_account_number || "";
-    const bankHolder = settingsMap?.bank_account_holder || "";
-    const footer =
-      settingsMap?.invoice_footer ||
-      "Terima kasih sudah mencuci di tempat kami.";
+    if (isMemberOrder(order)) {
+      return InvoiceService.buildMemberInvoice(order, settingsMap);
+    }
+    return InvoiceService.buildRegularInvoice(order, settingsMap);
+  }
 
-    const statusIndo: Record<string, string> = {
-      received: "Diterima",
-      processing: "Diproses",
-      ready: "Siap Diambil",
-      completed: "Selesai",
-    };
+  static buildMemberInvoice(
+    order: OrderWithDetails,
+    settingsMap?: Record<string, string>,
+  ): string {
+    const { headerLines, metaBlock, paymentRows, bankLines, footer } =
+      buildCommonInvoiceParts(order, settingsMap);
 
-    const paymentStatusIndo: Record<string, string> = {
-      paid: "LUNAS",
-      partial: "SEBAGIAN (BELUM LUNAS)",
-      unpaid: "BELUM BAYAR",
-    };
+    const itemLines = order.items.map((item, idx) => {
+      let tag = "";
+      if (item.paid_by_subscription_id) {
+        tag = " [Pakai Kuota Member]";
+      } else if (item.item_type === "package") {
+        tag = " [Paket Member]";
+      }
+      const name = safePlainText(item.service_name);
+      const unit = safePlainText(item.unit);
+      return `*${idx + 1}) ${name}*${tag}\n${item.quantity} ${unit} x ${money(item.price)} = *${money(item.subtotal)}*`;
+    });
 
-    const itemsText = order.items
-      .map((item, idx) => {
-        let label = `${idx + 1}. *${item.service_name}*`;
-        if (item.paid_by_subscription_id) {
-          label += ` _(Pakai Kuota Member)_`;
-        } else if (item.item_type === "package") {
-          label += ` _(Paket Member)_`;
-        }
-        return `${label}\n   ${item.quantity} ${item.unit} × ${money(item.price)} = ${money(item.subtotal)}`;
-      })
-      .join("\n");
+    const usageLines: string[] = [];
+    if (order.member_usage_details && order.member_usage_details.length > 0) {
+      for (const u of order.member_usage_details) {
+        usageLines.push(
+          `*${safePlainText(u.package_name)}* (${safePlainText(u.member_no)})\nTerpakai: *${u.order_kg_used} kg* | *Sisa Paket: ${u.remaining_kg} kg* (dari ${u.quota_kg} kg)`,
+        );
+      }
+    } else if (order.created_subscription) {
+      usageLines.push(
+        `*Paket Baru:* ${safePlainText(order.created_subscription.package_name)} (${safePlainText(order.created_subscription.member_no)})`,
+      );
+    }
 
-    let summaryText = `Subtotal: ${money(order.subtotal)}`;
+    const summaryRows: [string, string][] = [];
     if (order.member_discount > 0) {
-      summaryText += `\nDiskon Member: -${money(order.member_discount)}`;
+      summaryRows.push(["Diskon Member", `-${money(order.member_discount)}`]);
     }
     if (order.discount > 0) {
-      summaryText += `\nDiskon: -${money(order.discount)}`;
+      summaryRows.push(["Diskon", `-${money(order.discount)}`]);
     }
-    summaryText += `\n*TOTAL: ${money(order.total)}*`;
+    summaryRows.push(["TOTAL", money(order.total)], ...paymentRows);
 
-    let paymentInfo = `Status Bayar: *${paymentStatusIndo[order.payment_status] || order.payment_status?.toUpperCase() || "BELUM BAYAR"}*`;
-    if (order.paid > 0) {
-      paymentInfo += `\nSudah Dibayar: ${money(order.paid)}`;
+    const lines: string[] = [
+      ...headerLines,
+      DIVIDER,
+      "*INVOICE MEMBER / LANGGANAN*",
+      metaBlock,
+      DIVIDER,
+      "*RINCIAN ITEM:*",
+      ...itemLines,
+    ];
+
+    if (usageLines.length > 0) {
+      lines.push(DIVIDER, "*RINCIAN PAKET MEMBER:*", ...usageLines);
     }
-    if (order.remaining > 0) {
-      paymentInfo += `\n*Sisa Tagihan: ${money(order.remaining)}*`;
+
+    lines.push(
+      DIVIDER,
+      "*RINGKASAN PEMBAYARAN:*",
+      formatAlignedRows(summaryRows),
+      ...bankLines,
+    );
+
+    if (order.notes) {
+      lines.push(`*Catatan:* ${safePlainText(order.notes)}`);
     }
 
-    let bankInfo = "";
-    if (order.remaining > 0 && bankName && bankNumber) {
-      bankInfo = `\n💳 *Pembayaran Transfer:*\nBank: ${bankName}\nNo. Rek: ${bankNumber}\nA.n: ${bankHolder || "-"}\n`;
+    lines.push(DIVIDER, footer);
+
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  static buildRegularInvoice(
+    order: OrderWithDetails,
+    settingsMap?: Record<string, string>,
+  ): string {
+    const { headerLines, metaBlock, paymentRows, bankLines, footer } =
+      buildCommonInvoiceParts(order, settingsMap);
+
+    const itemLines = order.items.map((item, idx) => {
+      const name = safePlainText(item.service_name);
+      const unit = safePlainText(item.unit);
+      return `*${idx + 1}) ${name}*\n${item.quantity} ${unit} x ${money(item.price)} = *${money(item.subtotal)}*`;
+    });
+
+    const summaryRows: [string, string][] = [
+      ["Subtotal", money(order.subtotal)],
+    ];
+    if (order.discount > 0) {
+      summaryRows.push(["Diskon", `-${money(order.discount)}`]);
+    }
+    summaryRows.push(["TOTAL", money(order.total)], ...paymentRows);
+
+    const lines: string[] = [
+      ...headerLines,
+      DIVIDER,
+      "*INVOICE PESANAN REGULER*",
+      metaBlock,
+      DIVIDER,
+      "*RINCIAN ITEM:*",
+      ...itemLines,
+      DIVIDER,
+      "*RINGKASAN PEMBAYARAN:*",
+      formatAlignedRows(summaryRows),
+      ...bankLines,
+    ];
+
+    if (order.notes) {
+      lines.push(`*Catatan:* ${safePlainText(order.notes)}`);
     }
 
-    return `
-🧺 *${laundryName.toUpperCase()}*
-${laundryAddress ? laundryAddress + "\n" : ""}${laundryPhone ? "Telp/WA: " + laundryPhone + "\n" : ""}
-━━━━━━━━━━━━━━━━━━━━
-🧾 *INVOICE PESANAN*
-No. Order : *${order.order_number}*
-Tanggal   : ${order.order_date}
-Pelanggan : *${order.customer_name || "Pelanggan umum"}*
-${order.customer_phone ? "No. HP    : " + order.customer_phone + "\n" : ""}Status    : *${statusIndo[order.status] || order.status}*
-${order.estimated_completion ? "Estimasi  : " + order.estimated_completion + "\n" : ""}
-━━━━━━━━━━━━━━━━━━━━
-*RINCIAN ITEM:*
-${itemsText}
+    lines.push(DIVIDER, footer);
 
-━━━━━━━━━━━━━━━━━━━━
-${summaryText}
-${paymentInfo}
-${bankInfo}
-${order.notes ? `Catatan: ${order.notes}\n` : ""}
-━━━━━━━━━━━━━━━━━━━━
-_${footer}_
-`.trim();
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
 
   /**

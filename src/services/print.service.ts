@@ -1,4 +1,5 @@
 import * as Print from "expo-print";
+import { Image } from "react-native";
 import { getDatabase } from "../database";
 import { getAllSettings } from "../repositories/settings.repository";
 import type {
@@ -39,13 +40,23 @@ function resolveThermalWidth(
 ): ThermalPaperWidth {
   const raw = Number(
     options?.paperWidthMm ??
-      options?.paperWidth ??
-      settingsMap?.paper_width ??
-      settingsMap?.printer_paper_width ??
-      settingsMap?.thermal_paper_width ??
-      58,
+    options?.paperWidth ??
+    settingsMap?.paper_width ??
+    settingsMap?.printer_paper_width ??
+    settingsMap?.thermal_paper_width ??
+    58,
   );
   return raw === 88 ? 88 : 58;
+}
+
+function isMemberOrder(order: OrderWithDetails): boolean {
+  return (
+    (order.member_usage_details?.length ?? 0) > 0 ||
+    Boolean(order.created_subscription) ||
+    order.items.some(
+      (item) => Boolean(item.paid_by_subscription_id) || item.item_type === "package",
+    )
+  );
 }
 
 export class PrintService {
@@ -54,6 +65,16 @@ export class PrintService {
   // ====================================================================
 
   static generateReceiptHTML(
+    order: OrderWithDetails,
+    settingsMap?: Record<string, string>,
+  ): string {
+    if (isMemberOrder(order)) {
+      return PrintService.generateMemberReceiptHTML(order, settingsMap);
+    }
+    return PrintService.generateRegularReceiptHTML(order, settingsMap);
+  }
+
+  static generateMemberReceiptHTML(
     order: OrderWithDetails,
     settingsMap?: Record<string, string>,
   ): string {
@@ -79,13 +100,171 @@ export class PrintService {
           </div>
           <div style="display: flex; justify-content: space-between; font-size: 10px; color: #555;">
             <span>${item.quantity} ${escapeHTML(item.unit)} × ${rupiah(item.price)}</span>
-            ${
-              item.paid_by_subscription_id
-                ? `<span style="color: #2563eb; font-weight: bold;">[Kuota Member]</span>`
-                : item.item_type === "package"
-                  ? `<span style="color: #059669; font-weight: bold;">[Paket Baru]</span>`
-                  : ""
-            }
+            ${item.paid_by_subscription_id
+            ? `<span style="color: #2563eb; font-weight: bold;">[Kuota Member]</span>`
+            : item.item_type === "package"
+              ? `<span style="color: #059669; font-weight: bold;">[Paket Baru]</span>`
+              : ""
+          }
+          </div>
+        </div>
+      `,
+      )
+      .join("");
+
+    const packageUsageHTML =
+      order.member_usage_details && order.member_usage_details.length > 0
+        ? order.member_usage_details
+            .map(
+              (u) => `
+              <div style="margin: 4px 0; padding: 4px 6px; border: 1px dashed #2563eb;">
+                <div class="bold" style="color: #2563eb;">${escapeHTML(u.package_name)} (${escapeHTML(u.member_no)})</div>
+                <div class="row" style="margin: 2px 0;">
+                  <span>Terpakai:</span>
+                  <span class="bold">${u.order_kg_used} kg</span>
+                </div>
+                <div class="row" style="margin: 2px 0;">
+                  <span>Sisa Paket:</span>
+                  <span class="bold">${u.remaining_kg} kg / ${u.quota_kg} kg</span>
+                </div>
+              </div>
+            `,
+            )
+            .join("")
+        : order.created_subscription
+          ? `<div style="margin: 4px 0; padding: 4px 6px; border: 1px dashed #059669;">
+              <div class="bold" style="color: #059669;">Paket Baru: ${escapeHTML(order.created_subscription.package_name)}</div>
+              <div style="font-size: 10px;">No. Member: ${escapeHTML(order.created_subscription.member_no)}</div>
+            </div>`
+          : "";
+
+    return `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+        <style>
+          @page {
+            size: ${paperWidth}mm auto;
+            margin: 0;
+          }
+          * { box-sizing: border-box; }
+          body {
+            font-family: 'Courier New', Courier, monospace, sans-serif;
+            width: ${bodyWidth};
+            margin: 0 auto;
+            padding: 8px;
+            color: #111;
+            font-size: ${paperWidth === 88 ? "12px" : "11px"};
+            line-height: 1.4;
+          }
+          .center { text-align: center; }
+          .brand { font-size: ${paperWidth === 88 ? "18px" : "15px"}; font-weight: 900; letter-spacing: 1px; }
+          .badge { display: inline-block; margin-top: 4px; padding: 2px 6px; border: 1px solid #111; font-size: 10px; font-weight: bold; }
+          .info { font-size: 10px; color: #444; margin-top: 3px; }
+          .divider { border-top: 1px dashed #222; margin: 8px 0; }
+          .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
+          .bold { font-weight: bold; }
+          .total-row { font-size: ${paperWidth === 88 ? "15px" : "13px"}; font-weight: 900; margin: 8px 0; }
+          .footer { text-align: center; font-size: 10px; color: #555; margin-top: 14px; }
+        </style>
+      </head>
+      <body>
+        <div class="center">
+          <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
+          <div class="badge">STRUK MEMBER</div>
+          ${laundryAddress ? `<div class="info">${escapeHTML(laundryAddress)}</div>` : ""}
+          ${laundryPhone ? `<div class="info">Telp: ${escapeHTML(laundryPhone)}</div>` : ""}
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <span>No. Order:</span>
+          <span class="bold">${escapeHTML(order.order_number)}</span>
+        </div>
+        <div class="row">
+          <span>Tanggal:</span>
+          <span>${escapeHTML(order.order_date)}</span>
+        </div>
+        <div class="row">
+          <span>Pelanggan:</span>
+          <span class="bold">${escapeHTML(order.customer_name || "Pelanggan umum")}</span>
+        </div>
+        ${order.customer_phone
+        ? `<div class="row"><span>No. HP:</span><span>${escapeHTML(order.customer_phone)}</span></div>`
+        : ""
+      }
+        ${order.estimated_completion
+        ? `<div class="row"><span>Estimasi:</span><span>${escapeHTML(order.estimated_completion)}</span></div>`
+        : ""
+      }
+
+        <div class="divider"></div>
+
+        ${itemsHTML}
+
+        ${packageUsageHTML ? `<div class="divider"></div><div class="bold" style="margin-bottom:4px;">RINCIAN PAKET MEMBER</div>${packageUsageHTML}` : ""}
+
+        <div class="divider"></div>
+
+        <div class="row total-row">
+          <span>TOTAL:</span>
+          <span>${rupiah(order.total)}</span>
+        </div>
+        <div class="row">
+          <span>Sudah Dibayar:</span>
+          <span class="bold">${rupiah(order.paid)}</span>
+        </div>
+        <div class="row">
+          <span>Sisa Tagihan:</span>
+          <span class="bold" style="${order.remaining > 0 ? "color: #dc2626;" : "color: #16a34a;"}">
+            ${order.remaining > 0 ? rupiah(order.remaining) : "LUNAS"}
+          </span>
+        </div>
+
+        ${order.notes
+        ? `<div class="divider"></div><div><b>Catatan:</b> ${escapeHTML(order.notes)}</div>`
+        : ""
+      }
+
+        <div class="divider"></div>
+
+        <div class="footer">
+          ${escapeHTML(footer).replace(/\n/g, "<br/>")}
+        </div>
+      </body>
+      </html>
+    `;
+  }
+
+  static generateRegularReceiptHTML(
+    order: OrderWithDetails,
+    settingsMap?: Record<string, string>,
+  ): string {
+    const laundryName =
+      settingsMap?.laundry_name || settingsMap?.business_name || "LAUNDRIFY";
+    const laundryPhone =
+      settingsMap?.laundry_phone || settingsMap?.business_phone || "";
+    const laundryAddress = settingsMap?.laundry_address || "";
+    const footer =
+      settingsMap?.invoice_footer ||
+      "Terima kasih atas kepercayaan Anda.\nSimpan struk ini saat pengambilan.";
+
+    const paperWidth = resolveThermalWidth(undefined, settingsMap);
+    const bodyWidth = paperWidth === 88 ? "84mm" : "54mm";
+
+    const itemsHTML = order.items
+      .map(
+        (item) => `
+        <div style="margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; font-weight: bold;">
+            <span>${escapeHTML(item.service_name)}</span>
+            <span>${rupiah(item.subtotal)}</span>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 10px; color: #555;">
+            <span>${item.quantity} ${escapeHTML(item.unit)} × ${rupiah(item.price)}</span>
           </div>
         </div>
       `,
@@ -115,6 +294,7 @@ export class PrintService {
           }
           .center { text-align: center; }
           .brand { font-size: ${paperWidth === 88 ? "18px" : "15px"}; font-weight: 900; letter-spacing: 1px; }
+          .badge { display: inline-block; margin-top: 4px; padding: 2px 6px; border: 1px solid #111; font-size: 10px; font-weight: bold; }
           .info { font-size: 10px; color: #444; margin-top: 3px; }
           .divider { border-top: 1px dashed #222; margin: 8px 0; }
           .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
@@ -126,6 +306,7 @@ export class PrintService {
       <body>
         <div class="center">
           <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
+          <div class="badge">STRUK REGULER</div>
           ${laundryAddress ? `<div class="info">${escapeHTML(laundryAddress)}</div>` : ""}
           ${laundryPhone ? `<div class="info">Telp: ${escapeHTML(laundryPhone)}</div>` : ""}
         </div>
@@ -144,16 +325,14 @@ export class PrintService {
           <span>Pelanggan:</span>
           <span class="bold">${escapeHTML(order.customer_name || "Pelanggan umum")}</span>
         </div>
-        ${
-          order.customer_phone
-            ? `<div class="row"><span>No. HP:</span><span>${escapeHTML(order.customer_phone)}</span></div>`
-            : ""
-        }
-        ${
-          order.estimated_completion
-            ? `<div class="row"><span>Estimasi:</span><span>${escapeHTML(order.estimated_completion)}</span></div>`
-            : ""
-        }
+        ${order.customer_phone
+        ? `<div class="row"><span>No. HP:</span><span>${escapeHTML(order.customer_phone)}</span></div>`
+        : ""
+      }
+        ${order.estimated_completion
+        ? `<div class="row"><span>Estimasi:</span><span>${escapeHTML(order.estimated_completion)}</span></div>`
+        : ""
+      }
 
         <div class="divider"></div>
 
@@ -165,16 +344,10 @@ export class PrintService {
           <span>Subtotal:</span>
           <span>${rupiah(order.subtotal)}</span>
         </div>
-        ${
-          order.member_discount > 0
-            ? `<div class="row" style="color: #2563eb;"><span>Diskon Kuota Member:</span><span>-${rupiah(order.member_discount)}</span></div>`
-            : ""
-        }
-        ${
-          order.discount > 0
-            ? `<div class="row"><span>Diskon:</span><span>-${rupiah(order.discount)}</span></div>`
-            : ""
-        }
+        ${order.discount > 0
+        ? `<div class="row"><span>Diskon:</span><span>-${rupiah(order.discount)}</span></div>`
+        : ""
+      }
 
         <div class="divider"></div>
 
@@ -193,11 +366,10 @@ export class PrintService {
           </span>
         </div>
 
-        ${
-          order.notes
-            ? `<div class="divider"></div><div><b>Catatan:</b> ${escapeHTML(order.notes)}</div>`
-            : ""
-        }
+        ${order.notes
+        ? `<div class="divider"></div><div><b>Catatan:</b> ${escapeHTML(order.notes)}</div>`
+        : ""
+      }
 
         <div class="divider"></div>
 
@@ -252,13 +424,9 @@ export class PrintService {
     const laundryTagline =
       settingsMap?.laundry_tagline || "LAUNDRY & DRY CLEAN";
 
-    // Ambil URL / Base64 logo dari opsi atau settings database
+    // Gunakan logo lokal dari assets/images/premiumlogo.png
     const logoUri =
-      options?.logoUri ||
-      settingsMap?.laundry_logo ||
-      settingsMap?.business_logo ||
-      settingsMap?.logo_url ||
-      settingsMap?.logo_base64 ||
+      Image.resolveAssetSource(require("../../assets/images/premiumlogo.png"))?.uri ||
       "";
 
     // Otomatis 58mm atau 88mm
@@ -274,10 +442,10 @@ export class PrintService {
 
     const orderDateStr = order.order_date
       ? new Date(order.order_date).toLocaleDateString("id-ID", {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        })
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
       : "-";
 
     const itemsSummary =
@@ -340,10 +508,9 @@ export class PrintService {
             <span class="pay-status">${escapeHTML(statusBayarText)}</span>
           </div>
         </div>
-        ${
-          i < labelsPerSheet
-            ? `<div class="cut-line"><span>✂ POTONG DI SINI</span></div>`
-            : ""
+        ${i < labelsPerSheet
+          ? `<div class="cut-line"><span>✂ POTONG DI SINI</span></div>`
+          : ""
         }
       `;
     }
@@ -558,10 +725,10 @@ export class PrintService {
 
     const startDateStr = subscription.start_date
       ? new Date(subscription.start_date).toLocaleDateString("id-ID", {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        })
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
       : "-";
 
     // Bangun 15 kotak
@@ -573,10 +740,10 @@ export class PrintService {
       if (usage) {
         const usageDate = usage.used_at
           ? new Date(usage.used_at).toLocaleDateString("id-ID", {
-              day: "numeric",
-              month: "numeric",
-              year: "2-digit",
-            })
+            day: "numeric",
+            month: "numeric",
+            year: "2-digit",
+          })
           : "-";
 
         boxesHTML += `
