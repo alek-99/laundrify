@@ -45,6 +45,13 @@ import {
 
 type MemberUsageChoice = "member" | "service";
 
+type ActiveSubscriptionForOrder = MemberSubscriptionWithBalance & {
+  payment_status: "paid" | "partial" | "unpaid";
+  package_total: number;
+  paid_amount: number;
+  remaining_payment: number;
+};
+
 interface FormOrderItem {
   tempId: string;
   item_type: "service" | "package";
@@ -59,6 +66,9 @@ interface FormOrderItem {
   use_subscription_id?: number | null;
   notes?: string;
 }
+
+// Minimal pemakaian kuota member (harus sama dengan aturan di order.service.ts)
+const MIN_QUOTA_KG = 5;
 
 const UI = {
   white: "#FFFFFF",
@@ -119,12 +129,12 @@ export default function CreateOrder() {
 
   // Membership & pilihan penggunaan
   const [activeSubscriptions, setActiveSubscriptions] = useState<
-    MemberSubscriptionWithBalance[]
+    ActiveSubscriptionForOrder[]
   >([]);
   const [loadingSubscriptions, setLoadingSubscriptions] = useState(false);
   const [memberChoice, setMemberChoice] = useState<MemberUsageChoice>("member");
   const [selectedSubId, setSelectedSubId] = useState<number | null>(null);
-  const [memberKgInput, setMemberKgInput] = useState("5");
+  const [memberKgInput, setMemberKgInput] = useState(String(MIN_QUOTA_KG));
 
   // Layanan reguler & catatan
   const [orderItems, setOrderItems] = useState<FormOrderItem[]>([]);
@@ -319,15 +329,18 @@ export default function CreateOrder() {
 
   const memberKg = Number(memberKgInput);
   const remainingAfterMemberUse = selectedSubscription
-    ? Math.max(0, selectedSubscription.remaining_kg - (Number.isFinite(memberKg) ? memberKg : 0))
+    ? Math.max(
+        0,
+        selectedSubscription.remaining_kg - (Number.isFinite(memberKg) ? memberKg : 0),
+      )
     : 0;
 
   const isMemberKgValid =
     Boolean(selectedSubscription) &&
     selectedSubscription?.status === "active" &&
-    (selectedSubscription?.remaining_kg ?? 0) > 0 &&
+    (selectedSubscription?.remaining_kg ?? 0) >= MIN_QUOTA_KG &&
     Number.isFinite(memberKg) &&
-    memberKg > 0 &&
+    memberKg >= MIN_QUOTA_KG &&
     memberKg <= (selectedSubscription?.remaining_kg ?? 0);
 
   // Perhitungan layanan reguler (ketika tidak memakai paket member)
@@ -341,15 +354,22 @@ export default function CreateOrder() {
     return { subtotal, manualDiscount, total };
   }, [orderItems, discount]);
 
-  const hasPackagePurchase = orderItems.some((i) => i.item_type === "package");
+  // Tagihan yang dibayar pada order ini:
+  // - order reguler / beli paket : total order
+  // - order pakai kuota member   : sisa tagihan paket (order pembelian paket)
+  const packageRemaining = Math.max(0, selectedSubscription?.remaining_payment ?? 0);
+  const payableTotal = isUsingActiveMemberPackage
+    ? packageRemaining
+    : calculations.total;
 
-  const effectivePaidInput = isUsingActiveMemberPackage
-    ? "0"
-    : hasPackagePurchase || paymentType === "paid"
-      ? String(calculations.total)
+  const effectivePaidInput =
+    paymentType === "paid"
+      ? String(payableTotal)
       : paymentType === "unpaid"
         ? "0"
         : paidInput;
+
+  const showPaymentSection = !isUsingActiveMemberPackage || packageRemaining > 0;
 
   const handlePaidInputChange = useCallback(
     (value: string) => {
@@ -483,6 +503,19 @@ export default function CreateOrder() {
         !duplicateError &&
         trimmedName.length <= MAX_CUSTOMER_NAME_LENGTH;
 
+  // Validasi nominal pembayaran terhadap tagihan yang berlaku
+  const validatePayment = (payable: number): string | null => {
+    if (payable <= 0) return null;
+    const parsedPaid = Number(effectivePaidInput) || 0;
+    if (parsedPaid < 0 || parsedPaid > payable) {
+      return "Nominal pembayaran tidak valid.";
+    }
+    if (paymentType === "partial" && (parsedPaid <= 0 || parsedPaid >= payable)) {
+      return "Nominal DP/sebagian harus lebih dari 0 dan kurang dari total tagihan.";
+    }
+    return null;
+  };
+
   const validateForm = (): string | null => {
     if (!customerValid) {
       setShowErrors(true);
@@ -499,16 +532,16 @@ export default function CreateOrder() {
     if (isUsingActiveMemberPackage) {
       if (loadingSubscriptions) return "Sedang memuat data paket member...";
       if (!selectedSubscription) return "Pilih paket member aktif terlebih dahulu.";
-      if ((selectedSubscription.remaining_kg ?? 0) <= 0) {
-        return "Sisa kuota paket member sudah habis.";
+      if ((selectedSubscription.remaining_kg ?? 0) < MIN_QUOTA_KG) {
+        return `Sisa kuota paket member kurang dari ${MIN_QUOTA_KG} KG.`;
       }
-      if (!Number.isFinite(memberKg) || memberKg <= 0) {
-        return "Masukkan jumlah KG pemakaian paket member.";
+      if (!Number.isFinite(memberKg) || memberKg < MIN_QUOTA_KG) {
+        return `Minimal pemakaian kuota member adalah ${MIN_QUOTA_KG} KG.`;
       }
       if (memberKg > selectedSubscription.remaining_kg) {
         return `Jumlah KG (${memberKg}) melebihi sisa kuota (${selectedSubscription.remaining_kg} KG).`;
       }
-      return null;
+      return validatePayment(packageRemaining);
     }
 
     // Mode pilih layanan lain (paket member tidak digunakan)
@@ -524,14 +557,7 @@ export default function CreateOrder() {
       return "Diskon manual tidak boleh melebihi subtotal layanan.";
     }
 
-    const parsedPaid = Number(effectivePaidInput) || 0;
-    if (parsedPaid < 0 || parsedPaid > calculations.total) {
-      return "Nominal pembayaran tidak valid.";
-    }
-    if (hasPackagePurchase && parsedPaid < calculations.total) {
-      return "Pembelian paket member harus dibayar lunas.";
-    }
-    return null;
+    return validatePayment(calculations.total);
   };
 
   const handleSave = async () => {
@@ -573,13 +599,16 @@ export default function CreateOrder() {
           notes: item.notes ?? null,
         }));
 
+      // Mode kuota: pembayaran masuk ke tagihan order pembelian paket.
       const parsedPaid = Number(effectivePaidInput) || 0;
       const initialPayment =
-        !isUsingActiveMemberPackage && parsedPaid > 0
+        parsedPaid > 0
           ? {
             amount: parsedPaid,
             method: paymentMethod,
-            notes: "Pembayaran saat order dibuat",
+            notes: isUsingActiveMemberPackage
+              ? "Pembayaran tagihan paket member"
+              : "Pembayaran saat order dibuat",
           }
           : undefined;
 
@@ -720,7 +749,17 @@ export default function CreateOrder() {
                         {sub.package_name || sub.package_type} ({sub.member_no})
                       </Text>
                       <Text style={s.subOptionQuota}>
-                        Sisa: {sub.remaining_kg} KG
+                        Sisa kuota: {sub.remaining_kg} KG
+                      </Text>
+                      <Text
+                        style={[
+                          s.subOptionQuota,
+                          { color: sub.remaining_payment > 0 ? UI.red : UI.green },
+                        ]}
+                      >
+                        {sub.remaining_payment > 0
+                          ? `Sisa tagihan: ${money(sub.remaining_payment)}`
+                          : "Pembayaran paket lunas"}
                       </Text>
                     </Pressable>
                   );
@@ -738,6 +777,17 @@ export default function CreateOrder() {
               <Text style={s.quotaBannerValue}>
                 Sisa Kuota Saat Ini: {selectedSubscription.remaining_kg} KG
               </Text>
+              <Text style={s.quotaBannerValue}>
+                Status Pembayaran Paket:{" "}
+                {selectedSubscription.payment_status === "paid"
+                  ? "LUNAS"
+                  : selectedSubscription.payment_status === "partial"
+                    ? "SEBAGIAN"
+                    : "BELUM LUNAS"}
+              </Text>
+              <Text style={s.quotaBannerValue}>
+                Sisa Tagihan Paket: {money(selectedSubscription.remaining_payment)}
+              </Text>
             </View>
           )}
 
@@ -751,7 +801,7 @@ export default function CreateOrder() {
               }
             }}
             keyboardType="decimal-pad"
-            placeholder="Contoh: 3.5"
+            placeholder={`Minimal ${MIN_QUOTA_KG} KG`}
           />
 
           <View
@@ -770,7 +820,7 @@ export default function CreateOrder() {
             >
               {isMemberKgValid
                 ? `Kuota terpotong: ${memberKg} KG → Sisa kuota: ${remainingAfterMemberUse.toFixed(2)} KG`
-                : "Pastikan jumlah KG lebih dari 0 dan tidak melebihi sisa kuota paket."}
+                : `Minimal ${MIN_QUOTA_KG} KG dan tidak melebihi sisa kuota paket.`}
             </Text>
           </View>
         </View>
@@ -859,9 +909,35 @@ export default function CreateOrder() {
               </Text>
             </View>
             <View style={s.summaryRow}>
-              <Text style={s.totalLabel}>TOTAL TAGIHAN:</Text>
-              <Text style={[s.totalValue, { color: UI.green }]}>Rp0 (Paket)</Text>
+              <Text style={s.muted}>Biaya pemakaian kuota order ini:</Text>
+              <Text style={[s.summaryValue, { color: UI.green }]}>Rp0 (Paket)</Text>
             </View>
+            <View style={s.summaryRow}>
+              <Text style={s.muted}>Harga Paket:</Text>
+              <Text style={s.summaryValue}>
+                {money(selectedSubscription?.package_total ?? 0)}
+              </Text>
+            </View>
+            <View style={s.summaryRow}>
+              <Text style={s.muted}>Sudah Dibayar:</Text>
+              <Text style={s.summaryValue}>
+                {money(selectedSubscription?.paid_amount ?? 0)}
+              </Text>
+            </View>
+            <View style={s.summaryRow}>
+              <Text style={s.totalLabel}>SISA TAGIHAN PAKET:</Text>
+              <Text
+                style={[
+                  s.totalValue,
+                  { color: packageRemaining > 0 ? UI.red : UI.green },
+                ]}
+              >
+                {money(packageRemaining)}
+              </Text>
+            </View>
+            <Text style={s.muted}>
+              Order ini hanya memotong kuota. Pembayaran tagihan paket (jika ada) dicatat pada order pembelian paket.
+            </Text>
           </>
         ) : (
           <>
@@ -885,45 +961,47 @@ export default function CreateOrder() {
         )}
       </View>
 
-      {/* 4. PEMBAYARAN (HANYA JIKA TIDAK MEMAKAI PAKET MEMBER) */}
-      {!isUsingActiveMemberPackage && (
+      {/* 4. PEMBAYARAN
+          - order reguler / beli paket : bayar total order (lunas / DP / belum bayar)
+          - order pakai kuota member    : bayar sisa tagihan paket (jika masih ada) */}
+      {showPaymentSection && (
         <>
-          <Text style={s.sectionTitle}>4. PEMBAYARAN</Text>
+          <Text style={s.sectionTitle}>
+            {isUsingActiveMemberPackage ? "4. PEMBAYARAN TAGIHAN PAKET" : "4. PEMBAYARAN"}
+          </Text>
           <View style={s.card}>
-            {hasPackagePurchase ? (
-              <View style={s.noticeAmber}>
-                <Text style={s.noticeAmberText}>
-                  Pembelian paket member wajib dibayar lunas agar langsung aktif.
-                </Text>
-              </View>
-            ) : (
-              <View style={s.segmentedRow}>
-                {(
-                  [
-                    ["paid", "LUNAS"],
-                    ["partial", "DP / SEBAGIAN"],
-                    ["unpaid", "BELUM BAYAR"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <Pressable
-                    key={key}
-                    onPress={() => setPaymentType(key)}
-                    style={[s.segmentBtn, paymentType === key && s.segmentBtnActive]}
-                  >
-                    <Text
-                      style={[
-                        s.segmentText,
-                        paymentType === key && s.segmentTextActive,
-                      ]}
-                    >
-                      {label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
+            {isUsingActiveMemberPackage && (
+              <Text style={[s.muted, { marginBottom: 8 }]}>
+                Sisa tagihan paket: {money(packageRemaining)}. Boleh dibayar lunas, sebagian, atau nanti.
+              </Text>
             )}
 
-            {(hasPackagePurchase || paymentType !== "unpaid") && (
+            <View style={s.segmentedRow}>
+              {(
+                [
+                  ["paid", "LUNAS"],
+                  ["partial", "DP / SEBAGIAN"],
+                  ["unpaid", "BELUM BAYAR"],
+                ] as const
+              ).map(([key, label]) => (
+                <Pressable
+                  key={key}
+                  onPress={() => setPaymentType(key)}
+                  style={[s.segmentBtn, paymentType === key && s.segmentBtnActive]}
+                >
+                  <Text
+                    style={[
+                      s.segmentText,
+                      paymentType === key && s.segmentTextActive,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {paymentType !== "unpaid" && (
               <View style={{ marginTop: 12 }}>
                 <Field
                   label="Nominal Dibayar (Rp)"
@@ -932,29 +1010,46 @@ export default function CreateOrder() {
                   keyboardType="numeric"
                   placeholder="0"
                 />
-                {!hasPackagePurchase && (
-                  <View style={s.methodRow}>
-                    {(["cash", "transfer", "qris"] as PaymentMethod[]).map((m) => (
-                      <Pressable
-                        key={m}
-                        onPress={() => setPaymentMethod(m)}
+                <View style={s.methodRow}>
+                  {(["cash", "transfer", "qris"] as PaymentMethod[]).map((m) => (
+                    <Pressable
+                      key={m}
+                      onPress={() => setPaymentMethod(m)}
+                      style={[
+                        s.methodBtn,
+                        paymentMethod === m && s.methodBtnActive,
+                      ]}
+                    >
+                      <Text
                         style={[
-                          s.methodBtn,
-                          paymentMethod === m && s.methodBtnActive,
+                          s.methodText,
+                          paymentMethod === m && s.methodTextActive,
                         ]}
                       >
-                        <Text
-                          style={[
-                            s.methodText,
-                            paymentMethod === m && s.methodTextActive,
-                          ]}
-                        >
-                          {m.toUpperCase()}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
+                        {m.toUpperCase()}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {payableTotal > 0 && (
+              <View style={[s.summaryRow, { marginTop: 12, marginBottom: 0 }]}>
+                <Text style={s.muted}>Sisa setelah pembayaran ini:</Text>
+                <Text
+                  style={[
+                    s.summaryValue,
+                    {
+                      color:
+                        payableTotal - (Number(effectivePaidInput) || 0) > 0
+                          ? UI.red
+                          : UI.green,
+                    },
+                  ]}
+                >
+                  {money(Math.max(0, payableTotal - (Number(effectivePaidInput) || 0)))}
+                </Text>
               </View>
             )}
           </View>
@@ -1082,7 +1177,9 @@ export default function CreateOrder() {
             </View>
             <Text style={s.successTitle}>PESANAN TERSIMPAN</Text>
             <Text style={s.successSub}>
-              No. Order: {savedOrder?.order_number} · Total: {money(savedOrder?.total || 0)}
+              No. Order: {savedOrder?.order_number} ·{" "}
+              {savedOrder?.is_quota_order ? "Tagihan Paket" : "Total"}:{" "}
+              {money(savedOrder?.total || 0)} · Sisa: {money(savedOrder?.remaining || 0)}
             </Text>
 
             <View style={{ width: "100%", gap: 10 }}>
@@ -1329,7 +1426,13 @@ const s = StyleSheet.create({
     marginBottom: 12,
   },
   successTitle: { fontSize: 15, fontWeight: "900", color: UI.text },
-  successSub: { fontSize: 11, color: UI.muted, marginTop: 4, marginBottom: 16 },
+  successSub: {
+    fontSize: 11,
+    color: UI.muted,
+    marginTop: 4,
+    marginBottom: 16,
+    textAlign: "center",
+  },
   successBtn: {
     flexDirection: "row",
     alignItems: "center",

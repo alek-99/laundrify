@@ -30,6 +30,34 @@ import { MemberService } from "./member.service";
 
 type OrderTx = Parameters<Parameters<typeof runExclusiveTransaction>[1]>[0];
 
+// =====================================================
+// SQL HELPER (dipakai bersama oleh getOrders)
+// =====================================================
+
+/** Total order; fallback ke item untuk order lama yang kolom total-nya 0. */
+const orderTotalSql = (a: string) => `
+  CASE WHEN COALESCE(${a}.total, 0) > 0 THEN ${a}.total
+  ELSE COALESCE((
+    SELECT SUM(
+      CASE WHEN oi.item_type = 'package'
+        THEN COALESCE(NULLIF(oi.subtotal, 0), NULLIF(oi.price, 0), mp.price, 0)
+        ELSE COALESCE(oi.subtotal, 0) END
+    )
+    FROM order_items oi
+    LEFT JOIN member_packages mp ON mp.id = oi.package_id
+    WHERE oi.order_id = ${a}.id
+  ), 0) END`;
+
+/** Total dibayar: ledger payments, dengan paid_amount sebagai cadangan. */
+const orderPaidSql = (a: string) => `
+  MAX(
+    COALESCE(${a}.paid_amount, 0),
+    COALESCE((
+      SELECT SUM(p.amount) FROM payments p
+      WHERE p.order_id = ${a}.id AND p.is_void = 0
+    ), 0)
+  )`;
+
 async function fetchActiveServicesMap(
   tx: OrderTx,
   serviceIds: number[],
@@ -82,6 +110,49 @@ async function fetchActiveSubscriptionsMap(
   );
   for (const row of rows) map.set(row.id, row);
   return map;
+}
+
+/**
+ * Tagihan order PEMBELIAN PAKET dari sebuah langganan member.
+ * Order yang memakai kuota ditagihkan ke order pembelian paket ini.
+ * Mengembalikan null jika langganan tidak punya order pembelian (data lama).
+ */
+async function resolvePackageBilling(tx: OrderTx, subscriptionId: number) {
+  const sub = await tx.getFirstAsync<{
+    purchase_order_id: number | null;
+    price_paid: number;
+  }>(
+    `SELECT purchase_order_id, price_paid FROM member_subscriptions WHERE id = ?`,
+    subscriptionId,
+  );
+  if (!sub?.purchase_order_id) return null;
+
+  const po = await tx.getFirstAsync<{
+    id: number;
+    order_number: string;
+    total: number;
+    paid_amount: number;
+  }>(
+    `SELECT id, order_number, total, paid_amount FROM orders WHERE id = ?`,
+    sub.purchase_order_id,
+  );
+  if (!po) return null;
+
+  const pay = await tx.getFirstAsync<{ total: number }>(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+     FROM payments WHERE order_id = ? AND is_void = 0`,
+    po.id,
+  );
+
+  let total = Number(po.total) || 0;
+  if (total <= 0) total = Number(sub.price_paid) || 0;
+
+  return {
+    orderId: po.id,
+    orderNumber: po.order_number,
+    total,
+    paid: Math.max(Number(po.paid_amount) || 0, Number(pay?.total) || 0),
+  };
 }
 
 export async function createOrder(input: CreateOrderInput) {
@@ -364,17 +435,36 @@ export async function createOrder(input: CreateOrderInput) {
     const total = Math.max(0, subtotal - memberDiscount - discount);
 
     // 4. PEMBAYARAN AWAL
+    // Order kuota murni (total sendiri 0): pembayaran masuk ke tagihan
+    // order pembelian paket member, bukan ke order ini.
+    const isQuotaOnlyOrder =
+      total === 0 &&
+      Object.keys(usedInCurrentTx).length > 0 &&
+      !createdSubscriptionPackage;
+
+    const quotaBilling = isQuotaOnlyOrder
+      ? await resolvePackageBilling(tx, Number(Object.keys(usedInCurrentTx)[0]))
+      : null;
+
+    const payableTotal = quotaBilling
+      ? Math.max(0, quotaBilling.total - quotaBilling.paid)
+      : total;
+
     let paidAmount = 0;
     let paymentStatus: PaymentStatus = total === 0 ? "paid" : "unpaid";
 
     if (input.initial_payment && input.initial_payment.amount > 0) {
-      if (input.initial_payment.amount > total) {
+      if (input.initial_payment.amount > payableTotal) {
         throw new Error(
-          "Nominal pembayaran tidak boleh melebihi total pesanan",
+          quotaBilling
+            ? "Nominal pembayaran melebihi sisa tagihan paket member"
+            : "Nominal pembayaran tidak boleh melebihi total pesanan",
         );
       }
-      paidAmount = input.initial_payment.amount;
-      paymentStatus = paidAmount >= total ? "paid" : "partial";
+      if (!quotaBilling) {
+        paidAmount = input.initial_payment.amount;
+        paymentStatus = paidAmount >= total ? "paid" : "partial";
+      }
     }
 
     // 5. SIMPAN PESANAN
@@ -502,16 +592,28 @@ export async function createOrder(input: CreateOrderInput) {
     }
 
     // 9. SIMPAN PEMBAYARAN AWAL & KAS
-    if (input.initial_payment && paidAmount > 0) {
+    // Order reguler / pembelian paket: dibayar ke order ini.
+    // Order kuota: dibayar ke order pembelian paket (quotaBilling).
+    const billingTotal = quotaBilling ? quotaBilling.total : total;
+    let billingPaid = quotaBilling ? quotaBilling.paid : paidAmount;
+
+    if (input.initial_payment && input.initial_payment.amount > 0) {
+      const amount = input.initial_payment.amount;
+      const targetOrderId = quotaBilling ? quotaBilling.orderId : orderId;
+      const targetOrderNumber = quotaBilling ? quotaBilling.orderNumber : orderNumber;
+
       const payRes = await tx.runAsync(
         `INSERT INTO payments (
           order_id, amount, method, reference_number, notes
         ) VALUES (?, ?, ?, ?, ?)`,
-        orderId,
-        paidAmount,
+        targetOrderId,
+        amount,
         input.initial_payment.method,
         input.initial_payment.reference_number ?? null,
-        input.initial_payment.notes ?? "Pembayaran saat buat order",
+        input.initial_payment.notes ??
+          (quotaBilling
+            ? "Pembayaran tagihan paket saat pakai kuota"
+            : "Pembayaran saat buat order"),
       );
 
       const cashCat = await tx.getFirstAsync<{ id: number }>(
@@ -525,8 +627,22 @@ export async function createOrder(input: CreateOrderInput) {
           ) VALUES (?, ?, 'income', ?, ?)`,
           cashCat.id,
           payRes.lastInsertRowId,
-          paidAmount,
-          `Pembayaran order ${orderNumber}`,
+          amount,
+          `Pembayaran order ${targetOrderNumber}`,
+        );
+      }
+
+      if (quotaBilling) {
+        billingPaid += amount;
+        await tx.runAsync(
+          `UPDATE orders
+           SET paid_amount = ?,
+               payment_status = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          billingPaid,
+          billingPaid >= billingTotal ? "paid" : "partial",
+          quotaBilling.orderId,
         );
       }
     }
@@ -550,6 +666,9 @@ export async function createOrder(input: CreateOrderInput) {
       );
     }
 
+    const billingStatus: PaymentStatus =
+      billingPaid >= billingTotal ? "paid" : billingPaid > 0 ? "partial" : "unpaid";
+
     return {
       id: orderId,
       order_number: orderNumber,
@@ -559,9 +678,11 @@ export async function createOrder(input: CreateOrderInput) {
       subtotal,
       member_discount: memberDiscount,
       discount,
-      total,
-      paid_amount: paidAmount,
-      payment_status: paymentStatus,
+      // total/paid mengikuti tagihan efektif (paket untuk order kuota)
+      total: billingTotal,
+      own_total: total,
+      paid_amount: billingPaid,
+      payment_status: billingStatus,
       created_subscription_id: createdSubscriptionId,
     };
   });
@@ -800,6 +921,10 @@ export async function deleteOrder(id: number) {
 export async function getOrderById(id: number): Promise<
   | (OrderWithDetails & {
     is_manual_customer: number;
+    is_quota_order: boolean;
+    own_total: number;
+    billing_order_id: number | null;
+    billing_order_number: string | null;
     created_subscription?: { id: number; member_no: string; package_name: string } | null;
     print_logs?: PrintLog[];
     whatsapp_logs?: WhatsAppLog[];
@@ -816,7 +941,22 @@ export async function getOrderById(id: number): Promise<
     `SELECT o.id, o.order_number, o.customer_id, o.order_date,
             o.estimated_completion, o.completed_at, o.status,
             o.payment_status, o.subtotal, o.member_discount, o.discount,
-            o.total, o.paid_amount, o.notes, o.created_at, o.updated_at, o.deleted_at,
+            CASE
+              WHEN COALESCE(o.total, 0) > 0 THEN o.total
+              ELSE COALESCE((
+                SELECT SUM(
+                    CASE
+                      WHEN oi.item_type = 'package' THEN
+                        COALESCE(NULLIF(oi.subtotal, 0), NULLIF(oi.price, 0), mp.price, 0)
+                      ELSE COALESCE(oi.subtotal, 0)
+                    END
+                  )
+                  FROM order_items oi
+                  LEFT JOIN member_packages mp ON mp.id = oi.package_id
+                  WHERE oi.order_id = o.id
+              ), 0)
+            END AS total,
+            o.paid_amount, o.notes, o.created_at, o.updated_at, o.deleted_at,
             COALESCE(c.name, o.customer_name, 'Pelanggan umum') AS customer_name,
             COALESCE(c.phone, o.customer_phone) AS customer_phone,
             CASE WHEN o.customer_id IS NULL THEN 1 ELSE 0 END AS is_manual_customer
@@ -862,6 +1002,12 @@ export async function getOrderById(id: number): Promise<
         used_kg: number;
         remaining_kg: number;
         order_kg_used: number;
+        package_total: number;
+        package_paid: number;
+        package_remaining: number;
+        package_payment_status: "paid" | "partial" | "unpaid";
+        package_order_id: number | null;
+        package_order_number: string | null;
       }>(
         `SELECT
            u.subscription_id,
@@ -870,23 +1016,105 @@ export async function getOrderById(id: number): Promise<
            vsb.quota_kg,
            vsb.used_kg,
            vsb.remaining_kg,
-           COALESCE(SUM(u.kg_used), 0) AS order_kg_used
+           COALESCE(SUM(u.kg_used), 0) AS order_kg_used,
+           COALESCE(NULLIF(po.total, 0), s.price_paid, 0) AS package_total,
+           CASE
+             WHEN s.purchase_order_id IS NULL THEN COALESCE(s.price_paid, 0)
+             ELSE MAX(COALESCE(pay.total_paid, 0), COALESCE(po.paid_amount, 0))
+           END AS package_paid,
+           CASE
+             WHEN s.purchase_order_id IS NULL THEN 0
+             ELSE MAX(
+               0,
+               COALESCE(NULLIF(po.total, 0), s.price_paid, 0) -
+               MAX(COALESCE(pay.total_paid, 0), COALESCE(po.paid_amount, 0))
+             )
+           END AS package_remaining,
+           CASE
+             WHEN s.purchase_order_id IS NULL THEN 'paid'
+             WHEN MAX(COALESCE(pay.total_paid, 0), COALESCE(po.paid_amount, 0)) >= COALESCE(NULLIF(po.total, 0), s.price_paid, 0) THEN 'paid'
+             WHEN MAX(COALESCE(pay.total_paid, 0), COALESCE(po.paid_amount, 0)) > 0 THEN 'partial'
+             ELSE 'unpaid'
+           END AS package_payment_status,
+           s.purchase_order_id AS package_order_id,
+           po.order_number AS package_order_number
          FROM member_usages u
          JOIN v_subscription_balance vsb ON vsb.id = u.subscription_id
+         JOIN member_subscriptions s ON s.id = u.subscription_id
+         LEFT JOIN orders po ON po.id = s.purchase_order_id
+         LEFT JOIN (
+           SELECT order_id, SUM(amount) AS total_paid
+           FROM payments
+           WHERE is_void = 0
+           GROUP BY order_id
+         ) pay ON pay.order_id = po.id
          WHERE u.order_id = ? AND u.is_void = 0
-         GROUP BY u.subscription_id, vsb.member_no, vsb.package_name, vsb.quota_kg, vsb.used_kg, vsb.remaining_kg`,
+         GROUP BY
+           u.subscription_id,
+           vsb.member_no,
+           vsb.package_name,
+           vsb.quota_kg,
+           vsb.used_kg,
+           vsb.remaining_kg,
+           s.purchase_order_id,
+           s.price_paid,
+           po.total,
+           po.paid_amount,
+           po.order_number,
+           pay.total_paid`,
         id,
       ),
     ]);
 
-  const paid = payments.reduce((sum, p) => sum + p.amount, 0);
+  // Pembayaran valid diambil dari ledger payments. paid_amount dipakai sebagai
+  // fallback untuk data lama yang belum memiliki baris payments.
+  const paymentTotal = payments.reduce(
+    (sum, payment) => sum + Math.max(0, Number(payment.amount) || 0),
+    0,
+  );
+  const ownPaid = Math.max(0, paymentTotal, Number(order.paid_amount) || 0);
+  const ownTotal = Math.max(0, Number(order.total) || 0);
+
+  // Order kuota (total sendiri 0): tagihan mengikuti order pembelian paket.
+  const isQuotaOrder = memberUsageDetails.length > 0 && ownTotal === 0;
+
+  let billingTotal = ownTotal;
+  let billingPaid = ownPaid;
+  let billingOrderId: number | null = order.id;
+  let billingOrderNumber: string | null = order.order_number;
+
+  if (isQuotaOrder) {
+    billingTotal = memberUsageDetails.reduce(
+      (sum, d) => sum + (Number(d.package_total) || 0),
+      0,
+    );
+    billingPaid = memberUsageDetails.reduce(
+      (sum, d) => sum + (Number(d.package_paid) || 0),
+      0,
+    );
+    const target =
+      memberUsageDetails.find((d) => d.package_remaining > 0 && d.package_order_id) ??
+      memberUsageDetails.find((d) => d.package_order_id);
+    billingOrderId = target?.package_order_id ?? null;
+    billingOrderNumber = target?.package_order_number ?? null;
+  }
+
+  const billingRemaining = Math.max(0, billingTotal - billingPaid);
+  const billingStatus: PaymentStatus =
+    billingRemaining <= 0 ? "paid" : billingPaid > 0 ? "partial" : "unpaid";
 
   return {
     ...order,
+    total: billingTotal,
+    own_total: ownTotal,
     items,
     payments,
-    paid,
-    remaining: Math.max(0, order.total - paid),
+    paid: billingPaid,
+    remaining: billingRemaining,
+    payment_status: billingStatus,
+    is_quota_order: isQuotaOrder,
+    billing_order_id: billingOrderId,
+    billing_order_number: billingOrderNumber,
     status_history: statusHistory,
     member_usage_details: memberUsageDetails,
     created_subscription: createdSub ?? null,
@@ -919,30 +1147,64 @@ export async function getOrders(options?: {
     const escaped = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
     conditions.push(
       `(o.order_number LIKE ? ESCAPE '\\'
-        OR COALESCE(c.name, o.customer_name, '') LIKE ? ESCAPE '\\' COLLATE NOCASE
+        OR COALESCE(c.name, o.customer_name, '') LIKE ? ESCAPE '\\'
         OR COALESCE(c.phone, o.customer_phone, '') LIKE ? ESCAPE '\\')`,
     );
     params.push(escaped, escaped, escaped);
   }
 
-  return db.getAllAsync(
-    `SELECT
-       o.id, o.order_number, o.customer_id, o.order_date,
-       o.estimated_completion, o.status, o.payment_status,
-       o.subtotal, o.member_discount, o.discount, o.total,
-       o.notes, o.created_at, o.updated_at, o.deleted_at,
-       COALESCE(c.name, o.customer_name, 'Pelanggan umum') AS customer_name,
-       COALESCE(c.phone, o.customer_phone) AS customer_phone,
-       CASE WHEN o.customer_id IS NULL THEN 1 ELSE 0 END AS is_manual_customer,
-       o.paid_amount AS paid,
-       MAX(0, o.total - o.paid_amount) AS remaining
-     FROM orders o
-     LEFT JOIN customers c ON c.id = o.customer_id
-     WHERE ${conditions.join(" AND ")}
-     ORDER BY o.order_date DESC, o.id DESC
+  const rows = await db.getAllAsync<any>(
+    `SELECT x.*,
+       CASE WHEN x.is_quota_order = 1 AND x.own_total = 0
+            THEN x.pkg_total ELSE x.own_total END AS total,
+       CASE WHEN x.is_quota_order = 1 AND x.own_total = 0
+            THEN x.pkg_paid ELSE x.own_paid END AS paid
+     FROM (
+       SELECT
+         o.id, o.order_number, o.customer_id, o.order_date,
+         o.estimated_completion, o.completed_at, o.status,
+         o.subtotal, o.member_discount, o.discount, o.notes,
+         o.created_at, o.updated_at,
+         COALESCE(c.name, o.customer_name, 'Pelanggan umum') AS customer_name,
+         COALESCE(c.phone, o.customer_phone) AS customer_phone,
+         CASE WHEN o.customer_id IS NULL THEN 1 ELSE 0 END AS is_manual_customer,
+         CASE WHEN ql.order_id IS NULL THEN 0 ELSE 1 END AS is_quota_order,
+         ql.purchase_order_id AS package_order_id,
+         po.order_number AS package_order_number,
+         ${orderTotalSql("o")} AS own_total,
+         ${orderPaidSql("o")} AS own_paid,
+         CASE WHEN po.id IS NULL THEN 0 ELSE ${orderTotalSql("po")} END AS pkg_total,
+         CASE WHEN po.id IS NULL THEN 0 ELSE ${orderPaidSql("po")} END AS pkg_paid
+       FROM orders o
+       LEFT JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN (
+         SELECT u.order_id, MIN(s.purchase_order_id) AS purchase_order_id
+         FROM member_usages u
+         JOIN member_subscriptions s ON s.id = u.subscription_id
+         WHERE u.is_void = 0
+         GROUP BY u.order_id
+       ) ql ON ql.order_id = o.id
+       LEFT JOIN orders po ON po.id = ql.purchase_order_id
+       WHERE ${conditions.join(" AND ")}
+     ) x
+     ORDER BY x.order_date DESC, x.id DESC
      LIMIT ? OFFSET ?`,
     ...params,
     limit,
     offset,
   );
+
+  return rows.map((r) => {
+    const total = Math.max(0, Number(r.total) || 0);
+    const paid = Math.max(0, Number(r.paid) || 0);
+    const remaining = Math.max(0, total - paid);
+    return {
+      ...r,
+      total,
+      paid,
+      remaining,
+      is_quota_order: r.is_quota_order === 1,
+      payment_status: remaining <= 0 ? "paid" : paid > 0 ? "partial" : "unpaid",
+    };
+  });
 }

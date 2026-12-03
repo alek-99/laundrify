@@ -1,3 +1,4 @@
+import * as FileSystem from "expo-file-system";
 import * as Print from "expo-print";
 import { Image } from "react-native";
 import { getDatabase } from "../database";
@@ -22,16 +23,66 @@ function rupiah(amount: number): string {
   return "Rp " + (amount || 0).toLocaleString("id-ID");
 }
 
+type PackagePaymentInfo = {
+  package_total?: number;
+  package_paid?: number;
+  package_remaining?: number;
+  package_payment_status?: "paid" | "partial" | "unpaid";
+  package_order_number?: string | null;
+};
+
+function packagePaymentLabel(status?: string): string {
+  if (status === "paid") return "LUNAS";
+  if (status === "partial") return "SEBAGIAN";
+  return "BELUM LUNAS";
+}
+
 export type ThermalPaperWidth = 58 | 88;
 
 export interface PrintLabelOptions {
-  labelsPerSheet?: number; 
+  labelsPerSheet?: number;
   paperWidth?: ThermalPaperWidth;
   paperWidthMm?: ThermalPaperWidth;
   autoPaperSize?: boolean;
   showLogo?: boolean;
   logoUri?: string | null;
+  logoDataUri?: string | null;
   layout?: string;
+}
+
+let cachedLogoDataUri: string | null = null;
+
+async function getLogoDataUri(): Promise<string | null> {
+  if (cachedLogoDataUri) return cachedLogoDataUri;
+
+  const asset = Image.resolveAssetSource(
+    require("@/assets/images/logo-remake.png"),
+  );
+  if (!asset?.uri) return null;
+
+  try {
+    if (asset.uri.startsWith("data:image/")) {
+      cachedLogoDataUri = asset.uri;
+      return cachedLogoDataUri;
+    }
+
+    let localUri = asset.uri;
+    if (asset.uri.startsWith("http://") || asset.uri.startsWith("https://")) {
+      const target = `${FileSystem.cacheDirectory}logo-remake-print.png`;
+      const downloaded = await FileSystem.downloadAsync(asset.uri, target);
+      localUri = downloaded.uri;
+    }
+
+    const base64 = await FileSystem.readAsStringAsync(localUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    cachedLogoDataUri = `data:image/png;base64,${base64}`;
+    return cachedLogoDataUri;
+  } catch (err) {
+    console.warn("Gagal mengonversi logo ke base64:", err);
+    return null;
+  }
 }
 
 function resolveThermalWidth(
@@ -92,7 +143,7 @@ export class PrintService {
         <div style="margin-bottom: 6px;">
           <div style="display: flex; justify-content: space-between; font-weight: bold;">
             <span>${escapeHTML(item.service_name)}</span>
-            <span>${rupiah(item.subtotal)}</span>
+           <span>${rupiah(item.subtotal)}</span>
           </div>
           <div style="display: flex; justify-content: space-between; font-size: 10px; color: #555;">
             <span>${item.quantity} ${escapeHTML(item.unit)} × ${rupiah(item.price)}</span>
@@ -124,6 +175,23 @@ export class PrintService {
                   <span>Sisa Paket:</span>
                   <span class="bold">${u.remaining_kg} kg / ${u.quota_kg} kg</span>
                 </div>
+                ${
+                  Number(
+                    (u as typeof u & PackagePaymentInfo).package_remaining ?? 0,
+                  ) > 0 ||
+                  (u as typeof u & PackagePaymentInfo)
+                    .package_payment_status === "partial" ||
+                  (u as typeof u & PackagePaymentInfo)
+                    .package_payment_status === "unpaid"
+                    ? `<div style="border-top:1px dashed #93c5fd; margin-top:5px; padding-top:4px; font-size:10px;">
+                        <div class="row"><span>Status Bayar Paket:</span><b>${packagePaymentLabel((u as typeof u & PackagePaymentInfo).package_payment_status)}</b></div>
+                        <div class="row"><span>Harga Paket:</span><b>${rupiah(Number((u as typeof u & PackagePaymentInfo).package_total ?? 0))}</b></div>
+                        <div class="row"><span>Sudah Dibayar:</span><b>${rupiah(Number((u as typeof u & PackagePaymentInfo).package_paid ?? 0))}</b></div>
+                        <div class="row" style="color:#dc2626;"><span>Sisa Tagihan Paket:</span><b>${rupiah(Number((u as typeof u & PackagePaymentInfo).package_remaining ?? 0))}</b></div>
+                        ${(u as typeof u & PackagePaymentInfo).package_order_number ? `<div style="font-size:9px;color:#555;">Order Paket: ${escapeHTML((u as typeof u & PackagePaymentInfo).package_order_number)}</div>` : ""}
+                      </div>`
+                    : `<div style="font-size:10px; color:#15803d; margin-top:3px;"><b>Pembayaran Paket: LUNAS</b></div>`
+                }
               </div>
             `,
             )
@@ -146,7 +214,7 @@ export class PrintService {
             size: ${paperWidth}mm auto;
             margin: 0;
           }
-          * { box-sizing: border-box; }
+- { box-sizing: border-box; }
           body {
             font-family: 'Courier New', Courier, monospace, sans-serif;
             width: ${bodyWidth};
@@ -282,7 +350,7 @@ export class PrintService {
             size: ${paperWidth}mm auto;
             margin: 0;
           }
-          * { box-sizing: border-box; }
+- { box-sizing: border-box; }
           body {
             font-family: 'Courier New', Courier, monospace, sans-serif;
             width: ${bodyWidth};
@@ -417,51 +485,50 @@ export class PrintService {
   // 2. LABEL (2 ATAU 3 LABEL DALAM 1 KERTAS THERMAL 58MM / 88MM + LOGO)
   // ====================================================================
 
-  
-static generateLabelHTML(
-  order: OrderWithDetails,
-  copies: number,
-  settingsMap?: Record<string, string>,
-  options?: PrintLabelOptions,
-): string {
-  const laundryName =
-    settingsMap?.laundry_name || settingsMap?.business_name || "PREMIUM";
-  const laundryTagline = settingsMap?.laundry_tagline || "Laundry Service";
+  static generateLabelHTML(
+    order: OrderWithDetails,
+    copies: number,
+    settingsMap?: Record<string, string>,
+    options?: PrintLabelOptions,
+  ): string {
+    const laundryName =
+      settingsMap?.laundry_name || settingsMap?.business_name || "PREMIUM";
+    const laundryTagline = settingsMap?.laundry_tagline || "Laundry Service";
 
-  const logoUri =
-    Image.resolveAssetSource(require("@/assets/images/logo-remake.png"))
-      ?.uri || "";
+    const logoUri =
+      options?.logoDataUri ||
+      options?.logoUri ||
+      Image.resolveAssetSource(require("@/assets/images/logo-remake.png"))?.uri;
+    const paperWidth = resolveThermalWidth(options, settingsMap);
+    const is58mm = paperWidth === 58;
+    const printableWidth = is58mm ? "54mm" : "84mm";
 
-  const paperWidth = resolveThermalWidth(options, settingsMap);
-  const is58mm = paperWidth === 58;
-  const printableWidth = is58mm ? "54mm" : "84mm";
+    const labelsPerSheet = Math.min(
+      3,
+      Math.max(2, Number(options?.labelsPerSheet ?? copies) || 3),
+    );
 
-  const labelsPerSheet = Math.min(
-    3,
-    Math.max(2, Number(options?.labelsPerSheet ?? copies) || 3),
-  );
+    const orderDateStr = order.order_date
+      ? new Date(order.order_date).toLocaleDateString("id-ID", {
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        })
+      : "-";
 
-  const orderDateStr = order.order_date
-    ? new Date(order.order_date).toLocaleDateString("id-ID", {
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      })
-    : "-";
+    const itemsSummary =
+      order.items
+        ?.map((it) => `${it.service_name} (${it.quantity} ${it.unit})`)
+        .join(", ") || "-";
 
-  const itemsSummary =
-    order.items
-      ?.map((it) => `${it.service_name} (${it.quantity} ${it.unit})`)
-      .join(", ") || "-";
+    const logoHTML = logoUri
+      ? `<img src="${escapeHTML(logoUri)}" class="logo-img" alt="Logo" />`
+      : "";
 
-  const logoHTML = logoUri
-    ? `<img src="${escapeHTML(logoUri)}" class="logo-img" alt="Logo" />`
-    : "";
+    let labelsHTML = "";
 
-  let labelsHTML = "";
-
-  for (let i = 1; i <= labelsPerSheet; i++) {
-    labelsHTML += `
+    for (let i = 1; i <= labelsPerSheet; i++) {
+      labelsHTML += `
       <div class="label-box">
         <div class="label-header">
           <div class="brand-wrap">
@@ -491,15 +558,11 @@ static generateLabelHTML(
           <span class="field-value">${escapeHTML(itemsSummary)}</span>
         </div>
       </div>
-      ${
-        i < labelsPerSheet
-          ? `<div class="cut-line"></div>`
-          : ""
-      }
+      ${i < labelsPerSheet ? `<div class="cut-line"></div>` : ""}
     `;
-  }
+    }
 
-  return `
+    return `
     <!DOCTYPE html>
     <html>
     <head>
@@ -511,7 +574,7 @@ static generateLabelHTML(
           margin: 0;
         }
 
-        * {
+- {
           box-sizing: border-box;
           margin: 0;
           padding: 0;
@@ -621,8 +684,7 @@ static generateLabelHTML(
     </body>
     </html>
   `;
-}
-
+  }
 
   static async printLabel(
     order: OrderWithDetails,
@@ -643,6 +705,8 @@ static generateLabelHTML(
       }
     });
 
+    const logoDataUri = await getLogoDataUri();
+
     const html = PrintService.generateLabelHTML(
       order,
       validLabelsPerSheet,
@@ -650,6 +714,7 @@ static generateLabelHTML(
       {
         ...options,
         labelsPerSheet: validLabelsPerSheet,
+        logoDataUri,
       },
     );
 
@@ -734,7 +799,7 @@ static generateLabelHTML(
         <meta charset="utf-8"/>
         <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
         <style>
-          * { box-sizing: border-box; margin: 0; padding: 0; }
+- { box-sizing: border-box; margin: 0; padding: 0; }
           body {
             font-family: Arial, sans-serif;
             background: #fff;

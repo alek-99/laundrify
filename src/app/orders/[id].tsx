@@ -1,5 +1,4 @@
 import Award from "lucide-react-native/icons/award";
-import Check from "lucide-react-native/icons/check";
 import Clock from "lucide-react-native/icons/clock";
 import FileText from "lucide-react-native/icons/file-text";
 import Minus from "lucide-react-native/icons/minus";
@@ -7,19 +6,12 @@ import Plus from "lucide-react-native/icons/plus";
 import Printer from "lucide-react-native/icons/printer";
 import Send from "lucide-react-native/icons/send";
 import Tag from "lucide-react-native/icons/tag";
-import Trash2 from "lucide-react-native/icons/trash";
+import Trash2 from "lucide-react-native/icons/trash-2";
 import User from "lucide-react-native/icons/user";
 
-import {
-  router,
-  useFocusEffect,
-  useLocalSearchParams,
-} from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
-import {
-  useCallback,
-  useState,
-} from "react";
+import { useCallback, useState } from "react";
 
 import {
   ActivityIndicator,
@@ -34,30 +26,18 @@ import {
   View,
 } from "react-native";
 
-import {
-  ORDER_STATUS_BADGE,
-  ORDER_STATUS_LABELS,
-} from "../../constants/order.presentation";
-
-import {
-  Button,
-  Card,
-  Page,
-  money,
-} from "../../components/ui";
+import { Button, Card, Page, money } from "../../components/ui";
 
 import { InvoiceService } from "../../services/invoice.service";
 
 import {
   deleteOrder,
   getOrderById,
-  updateOrderStatus,
 } from "../../services/order.service";
 
 import { PrintService } from "../../services/print.service";
 import { WhatsAppService } from "../../services/whatsapp.service";
 
-import type { OrderStatus } from "../../types/database";
 
 // =====================================================
 // CONFIGURATION
@@ -83,19 +63,6 @@ type ThermalPaperWidth = 58 | 88;
 
 // Pastikan path ini sesuai lokasi OrderDetail.tsx.
 const PREMIUM_LOGO_ASSET = require("@/assets/images/premiumlogo.png");
-
-const NEXT_STATUS: Record<string, OrderStatus | null> = {
-  received: "processing",
-  processing: "ready",
-  ready: "completed",
-  completed: null,
-};
-
-const NEXT_STATUS_LABEL: Record<string, string> = {
-  received: "Mulai Dikerjakan (Diproses) →",
-  processing: "Cucian Selesai (Siap Diambil) →",
-  ready: "Serahkan ke Pelanggan (Selesai) ✓",
-};
 
 // =====================================================
 // REUSABLE LABEL COMPONENTS
@@ -144,20 +111,13 @@ function LabelBrand({
   const imageError = Boolean(remoteLogo) && failedLogoUri === remoteLogo;
 
   const imageSource =
-    remoteLogo && !imageError
-      ? { uri: remoteLogo }
-      : PREMIUM_LOGO_ASSET;
+    remoteLogo && !imageError ? { uri: remoteLogo } : PREMIUM_LOGO_ASSET;
 
   return (
     <View style={s.labelBrand}>
       <Image
         source={imageSource}
-        style={[
-          s.labelLogo,
-          paperWidth === 58
-            ? s.labelLogo58
-            : s.labelLogo88,
-        ]}
+        style={[s.labelLogo, paperWidth === 58 ? s.labelLogo58 : s.labelLogo88]}
         resizeMode="contain"
         onError={() => {
           if (remoteLogo) {
@@ -167,18 +127,12 @@ function LabelBrand({
       />
 
       <View style={s.labelBrandText}>
-        <Text
-          style={s.labelBrandName}
-          numberOfLines={1}
-        >
+        <Text style={s.labelBrandName} numberOfLines={1}>
           {logoText}
         </Text>
 
         {paperWidth === 88 && !!logoSubtext && (
-          <Text
-            style={s.labelBrandSub}
-            numberOfLines={1}
-          >
+          <Text style={s.labelBrandSub} numberOfLines={1}>
             {logoSubtext}
           </Text>
         )}
@@ -208,12 +162,7 @@ function LabelInfo({
 }: LabelInfoProps) {
   return (
     <View style={s.labelInfoRow}>
-      <Text
-        style={[
-          s.labelInfoTitle,
-          paperWidth === 58 && s.labelInfoTitle58,
-        ]}
-      >
+      <Text style={[s.labelInfoTitle, paperWidth === 58 && s.labelInfoTitle58]}>
         {label}
       </Text>
 
@@ -255,9 +204,7 @@ function SheetLabelItem({
     <View
       style={[
         s.labelContainer,
-        is58mm
-          ? s.labelContainer58
-          : s.labelContainer88,
+        is58mm ? s.labelContainer58 : s.labelContainer88,
       ]}
     >
       {/* HEADER */}
@@ -285,11 +232,7 @@ function SheetLabelItem({
           bold
         />
 
-        <LabelInfo
-          label="Order"
-          value={orderId}
-          paperWidth={paperWidth}
-        />
+        <LabelInfo label="Order" value={orderId} paperWidth={paperWidth} />
 
         <LabelInfo
           label="Layanan"
@@ -298,29 +241,19 @@ function SheetLabelItem({
           multiline={!is58mm}
         />
 
-        <LabelInfo
-          label="Telepon"
-          value={phone}
-          paperWidth={paperWidth}
-        />
+        <LabelInfo label="Telepon" value={phone} paperWidth={paperWidth} />
       </View>
 
       <View style={s.labelDivider} />
 
       {/* PAYMENT STATUS */}
       <View style={s.labelPayment}>
-        <Text style={s.labelPaymentTitle}>
-          PEMBAYARAN
-        </Text>
+        <Text style={s.labelPaymentTitle}>PEMBAYARAN</Text>
 
         <Text
           style={[
             s.labelPaymentStatus,
-            {
-              color: isPaid
-                ? UI.green
-                : UI.red,
-            },
+            { color: isPaid ? UI.green : UI.red },
           ]}
           numberOfLines={2}
         >
@@ -342,10 +275,7 @@ interface PrintLabelModalProps {
   paperWidth: ThermalPaperWidth;
   onChangePaperWidth: (width: ThermalPaperWidth) => void;
   onClose: () => void;
-  onConfirm: (
-    countPerSheet: number,
-    paperWidth: ThermalPaperWidth,
-  ) => void;
+  onConfirm: (countPerSheet: number, paperWidth: ThermalPaperWidth) => void;
   order: any;
   isPaid: boolean;
 }
@@ -361,49 +291,30 @@ export function PrintLabelModal({
   order,
   isPaid,
 }: PrintLabelModalProps) {
-  const count = Math.min(
-    3,
-    Math.max(2, Number(labelsPerSheet) || 3),
-  );
+  const count = Math.min(3, Math.max(2, Number(labelsPerSheet) || 3));
 
-  const slots = Array.from(
-    { length: count },
-    (_, i) => i + 1,
-  );
+  const slots = Array.from({ length: count }, (_, i) => i + 1);
 
   const logoText =
-    order?.outlet_name ||
-    order?.store_name ||
-    "PREMIUM LAUNDRI";
+    order?.outlet_name || order?.store_name || "PREMIUM LAUNDRI";
 
-  const logoSubtext =
-    order?.outlet_tagline ||
-    "LAUNDRY & DRY CLEAN";
+  const logoSubtext = order?.outlet_tagline || "LAUNDRY & DRY CLEAN";
 
   const logoUri =
-    order?.outlet_logo?.trim() ||
-    order?.logo_url?.trim() ||
-    null;
+    order?.outlet_logo?.trim() || order?.logo_url?.trim() || null;
 
-  const customerName =
-    order?.customer_name || "-";
+  const customerName = order?.customer_name || "-";
 
-  const orderId =
-    order?.order_number ||
-    String(order?.id || "-");
+  const orderId = order?.order_number || String(order?.id || "-");
 
   const keterangan =
     order?.items
-      ?.map(
-        (it: any) =>
-          `${it.service_name} (${it.quantity} ${it.unit})`,
-      )
+      ?.map((it: any) => `${it.service_name} (${it.quantity} ${it.unit})`)
       .join(", ") ||
     order?.notes ||
     "-";
 
-  const phone =
-    order?.customer_phone || "-";
+  const phone = order?.customer_phone || "-";
 
   const paymentStatusLabel = isPaid
     ? "LUNAS ✓"
@@ -421,19 +332,13 @@ export function PrintLabelModal({
           {/* HEADER */}
           <View style={s.modalHeader}>
             <View>
-              <Text style={s.modalTitle}>
-                Cetak Label
-              </Text>
+              <Text style={s.modalTitle}>Cetak Label</Text>
 
-              <Text style={s.modalSubtitle}>
-                Atur ukuran dan jumlah label.
-              </Text>
+              <Text style={s.modalSubtitle}>Atur ukuran dan jumlah label.</Text>
             </View>
 
             <Pressable onPress={onClose}>
-              <Text style={s.modalClose}>
-                Batal
-              </Text>
+              <Text style={s.modalClose}>Batal</Text>
             </Pressable>
           </View>
 
@@ -442,55 +347,42 @@ export function PrintLabelModal({
             keyboardShouldPersistTaps="handled"
           >
             {/* PAPER WIDTH */}
-            <Text style={s.controlLabel}>
-              UKURAN KERTAS
-            </Text>
+            <Text style={s.controlLabel}>UKURAN KERTAS</Text>
 
             <View style={s.presetRow}>
-              {([58, 88] as ThermalPaperWidth[]).map(
-                (width) => {
-                  const active = paperWidth === width;
+              {([58, 88] as ThermalPaperWidth[]).map((width) => {
+                const active = paperWidth === width;
 
-                  return (
-                    <Pressable
-                      key={width}
-                      onPress={() =>
-                        onChangePaperWidth(width)
-                      }
+                return (
+                  <Pressable
+                    key={width}
+                    onPress={() => onChangePaperWidth(width)}
+                    style={[s.presetBtn, active && s.presetBtnActive]}
+                  >
+                    <Text
                       style={[
-                        s.presetBtn,
-                        active && s.presetBtnActive,
+                        s.presetBtnText,
+                        active && s.presetBtnTextActive,
                       ]}
                     >
-                      <Text
-                        style={[
-                          s.presetBtnText,
-                          active && s.presetBtnTextActive,
-                        ]}
-                      >
-                        {width} mm
-                      </Text>
+                      {width} mm
+                    </Text>
 
-                      <Text
-                        style={[
-                          s.presetSubText,
-                          active && s.presetSubTextActive,
-                        ]}
-                      >
-                        {width === 58
-                          ? "Thermal kecil"
-                          : "Thermal lebar"}
-                      </Text>
-                    </Pressable>
-                  );
-                },
-              )}
+                    <Text
+                      style={[
+                        s.presetSubText,
+                        active && s.presetSubTextActive,
+                      ]}
+                    >
+                      {width === 58 ? "Thermal kecil" : "Thermal lebar"}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             {/* LABEL COUNT */}
-            <Text style={s.controlLabel}>
-              JUMLAH LABEL PER KERTAS
-            </Text>
+            <Text style={s.controlLabel}>JUMLAH LABEL PER KERTAS</Text>
 
             <View style={s.presetRow}>
               {[2, 3].map((preset) => {
@@ -499,15 +391,8 @@ export function PrintLabelModal({
                 return (
                   <Pressable
                     key={preset}
-                    onPress={() =>
-                      onChangeLabelsPerSheet(
-                        String(preset),
-                      )
-                    }
-                    style={[
-                      s.presetBtn,
-                      active && s.presetBtnActive,
-                    ]}
+                    onPress={() => onChangeLabelsPerSheet(String(preset))}
+                    style={[s.presetBtn, active && s.presetBtnActive]}
                   >
                     <Text
                       style={[
@@ -524,9 +409,7 @@ export function PrintLabelModal({
                         active && s.presetSubTextActive,
                       ]}
                     >
-                      {preset === 3
-                        ? "Hemat kertas"
-                        : "Lebih lega"}
+                      {preset === 3 ? "Hemat kertas" : "Lebih lega"}
                     </Text>
                   </Pressable>
                 );
@@ -536,47 +419,31 @@ export function PrintLabelModal({
             {/* MANUAL STEPPER */}
             <View style={s.copiesRow}>
               <View>
-                <Text style={s.copiesLabel}>
-                  Jumlah label
-                </Text>
+                <Text style={s.copiesLabel}>Jumlah label</Text>
 
-                <Text style={s.copiesHint}>
-                  Pilih 2 atau 3 label
-                </Text>
+                <Text style={s.copiesHint}>Pilih 2 atau 3 label</Text>
               </View>
 
               <View style={s.stepper}>
                 <Pressable
                   onPress={() =>
-                    onChangeLabelsPerSheet(
-                      String(Math.max(2, count - 1)),
-                    )
+                    onChangeLabelsPerSheet(String(Math.max(2, count - 1)))
                   }
                   style={s.stepperBtn}
                 >
-                  <Minus
-                    size={16}
-                    color={UI.text}
-                  />
+                  <Minus size={16} color={UI.text} />
                 </Pressable>
 
                 <TextInput
                   value={String(count)}
                   onChangeText={(value) => {
-                    const num = Number(
-                      value.replace(/[^0-9]/g, ""),
-                    );
+                    const num = Number(value.replace(/[^0-9]/g, ""));
 
                     if (!num) {
                       onChangeLabelsPerSheet("2");
                     } else {
                       onChangeLabelsPerSheet(
-                        String(
-                          Math.min(
-                            3,
-                            Math.max(2, num),
-                          ),
-                        ),
+                        String(Math.min(3, Math.max(2, num))),
                       );
                     }
                   }}
@@ -586,25 +453,18 @@ export function PrintLabelModal({
 
                 <Pressable
                   onPress={() =>
-                    onChangeLabelsPerSheet(
-                      String(Math.min(3, count + 1)),
-                    )
+                    onChangeLabelsPerSheet(String(Math.min(3, count + 1)))
                   }
                   style={s.stepperBtn}
                 >
-                  <Plus
-                    size={16}
-                    color={UI.text}
-                  />
+                  <Plus size={16} color={UI.text} />
                 </Pressable>
               </View>
             </View>
 
             {/* PREVIEW */}
             <View style={s.previewHeader}>
-              <Text style={s.controlLabel}>
-                PRATINJAU LABEL
-              </Text>
+              <Text style={s.controlLabel}>PRATINJAU LABEL</Text>
 
               <Text style={s.previewMeta}>
                 {paperWidth} MM · {count} LABEL
@@ -615,19 +475,13 @@ export function PrintLabelModal({
               <View
                 style={[
                   s.paperSheetPreview,
-                  paperWidth === 58
-                    ? s.paperWidth58
-                    : s.paperWidth88,
+                  paperWidth === 58 ? s.paperWidth58 : s.paperWidth88,
                 ]}
               >
                 <View style={s.paperTopBar}>
-                  <Text style={s.paperTopTitle}>
-                    THERMAL {paperWidth} MM
-                  </Text>
+                  <Text style={s.paperTopTitle}>THERMAL {paperWidth} MM</Text>
 
-                  <Text style={s.paperTopBadge}>
-                    {count} LABEL
-                  </Text>
+                  <Text style={s.paperTopBadge}>{count} LABEL</Text>
                 </View>
 
                 <View style={s.sheetStack}>
@@ -643,9 +497,7 @@ export function PrintLabelModal({
                         orderId={orderId}
                         keterangan={keterangan}
                         phone={phone}
-                        paymentStatusLabel={
-                          paymentStatusLabel
-                        }
+                        paymentStatusLabel={paymentStatusLabel}
                         isPaid={isPaid}
                         paperWidth={paperWidth}
                       />
@@ -654,9 +506,7 @@ export function PrintLabelModal({
                         <View style={s.cutLineRow}>
                           <View style={s.cutDash} />
 
-                          <Text style={s.cutText}>
-                            POTONG
-                          </Text>
+                          <Text style={s.cutText}>POTONG</Text>
 
                           <View style={s.cutDash} />
                         </View>
@@ -672,9 +522,7 @@ export function PrintLabelModal({
           <View style={s.modalFooter}>
             <Button
               title={`Cetak ${paperWidth} MM · ${count} Label`}
-              onPress={() =>
-                onConfirm(count, paperWidth)
-              }
+              onPress={() => onConfirm(count, paperWidth)}
             />
           </View>
         </View>
@@ -688,24 +536,36 @@ export function PrintLabelModal({
 // =====================================================
 
 export default function OrderDetail() {
-  const { id } = useLocalSearchParams<{
-    id: string;
-  }>();
+  const { id } = useLocalSearchParams<{ id: string }>();
 
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  const [labelModalVisible, setLabelModalVisible] =
-    useState(false);
+  const [labelModalVisible, setLabelModalVisible] = useState(false);
 
-  const [labelsPerSheet, setLabelsPerSheet] =
-    useState("3");
+  const [labelsPerSheet, setLabelsPerSheet] = useState("3");
 
-  const [paperWidth, setPaperWidth] =
-    useState<ThermalPaperWidth>(58);
+  const [paperWidth, setPaperWidth] = useState<ThermalPaperWidth>(58);
 
-  const [waModalVisible, setWaModalVisible] =
-    useState(false);
+  const [waModalVisible, setWaModalVisible] = useState(false);
+
+  // ===================================================
+  // NILAI TAGIHAN (dihitung service)
+  //
+  // - Order reguler / pembelian paket : tagihan order itu sendiri.
+  // - Order pemakaian kuota member    : tagihan order PEMBELIAN PAKET.
+  //   Pembayarannya dicatat ke billing_order_id, bukan ke order ini.
+  // ===================================================
+
+  const orderTotal = Math.max(0, Number(order?.total) || 0);
+  const paidAmount = Math.max(0, Number(order?.paid) || 0);
+  const remainingAmount = Math.max(
+    0,
+    Number(order?.remaining ?? orderTotal - paidAmount) || 0,
+  );
+  const isPaid = remainingAmount <= 0;
+  const isQuotaOrder = Boolean(order?.is_quota_order);
+  const billingOrderId: number | null = order?.billing_order_id ?? null;
 
   // ===================================================
   // LOAD ORDER
@@ -720,9 +580,7 @@ export default function OrderDetail() {
     try {
       setLoading(true);
 
-      const data = await getOrderById(
-        Number(id),
-      );
+      const data = await getOrderById(Number(id));
 
       setOrder(data);
 
@@ -740,10 +598,7 @@ export default function OrderDetail() {
           0,
       );
 
-      if (
-        detectedWidth === 58 ||
-        detectedWidth === 88
-      ) {
+      if (detectedWidth === 58 || detectedWidth === 88) {
         setPaperWidth(detectedWidth);
       }
     } catch (err: any) {
@@ -774,10 +629,7 @@ export default function OrderDetail() {
 
       await load();
 
-      Alert.alert(
-        "Berhasil",
-        "Struk berhasil dicetak.",
-      );
+      Alert.alert("Berhasil", "Struk berhasil dicetak.");
     } catch (err: any) {
       Alert.alert(
         "Gagal mencetak struk",
@@ -798,28 +650,20 @@ export default function OrderDetail() {
 
     const perSheet = Math.min(
       3,
-      Math.max(
-        2,
-        Number(countPerSheet ?? labelsPerSheet) || 3,
-      ),
+      Math.max(2, Number(countPerSheet ?? labelsPerSheet) || 3),
     );
 
-    const widthMm: ThermalPaperWidth =
-      selectedPaperWidth ?? paperWidth;
+    const widthMm: ThermalPaperWidth = selectedPaperWidth ?? paperWidth;
 
     try {
-      await (PrintService.printLabel as any)(
-        order,
-        perSheet,
-        {
-          labelsPerSheet: perSheet,
-          paperWidth: widthMm,
-          paperWidthMm: widthMm,
-          autoPaperSize: true,
-          showLogo: true,
-          layout: "thermal-sheet",
-        },
-      );
+      await (PrintService.printLabel as any)(order, perSheet, {
+        labelsPerSheet: perSheet,
+        paperWidth: widthMm,
+        paperWidthMm: widthMm,
+        autoPaperSize: true,
+        showLogo: true,
+        layout: "thermal-sheet",
+      });
 
       setLabelModalVisible(false);
 
@@ -841,20 +685,13 @@ export default function OrderDetail() {
   // PRINT MEMBER CARD
   // ===================================================
 
-  const handlePrintMemberCard = async (
-    subscriptionId: number,
-  ) => {
+  const handlePrintMemberCard = async (subscriptionId: number) => {
     try {
-      await PrintService.printMemberCard(
-        subscriptionId,
-      );
+      await PrintService.printMemberCard(subscriptionId);
 
       await load();
 
-      Alert.alert(
-        "Berhasil",
-        "Kartu langganan member berhasil dicetak.",
-      );
+      Alert.alert("Berhasil", "Kartu langganan member berhasil dicetak.");
     } catch (err: any) {
       Alert.alert(
         "Gagal mencetak kartu",
@@ -885,152 +722,34 @@ export default function OrderDetail() {
   };
 
   // ===================================================
-  // SEND WHATSAPP READY
-  // ===================================================
-
-  const handleSendWAReady = async () => {
-    if (!order?.customer_phone) {
-      Alert.alert(
-        "Nomor telepon pelanggan belum tersedia",
-      );
-
-      return;
-    }
-
-    const message = `
-Halo Kak *${order.customer_name}* 👋
-
-Cucian Anda di Laundrify sudah *SELESAI* dan *SIAP DIAMBIL*. 🎉
-
-No. Order : *${order.order_number}*
-Total     : ${money(order.total)}
-Status    : *${
-      order.payment_status === "paid"
-        ? "LUNAS ✓"
-        : `Sisa ${money(order.remaining)}`
-    }*
-
-Terima kasih! 🙏
-    `.trim();
-
-    try {
-      setWaModalVisible(false);
-
-      await WhatsAppService.open(
-        order.customer_phone,
-        message,
-        {
-          orderId: order.id,
-          customerId: order.customer_id,
-          messageType: "info",
-        },
-      );
-
-      await load();
-    } catch (err: any) {
-      Alert.alert(
-        "Gagal kirim WA",
-        err?.message || "Terjadi kesalahan.",
-      );
-    }
-  };
-
-  // ===================================================
-  // CHANGE ORDER STATUS
-  // ===================================================
-
-  const handleChangeStatus = async (
-    newStatus: OrderStatus,
-  ) => {
-    if (!order) return;
-
-    Alert.alert(
-      "Ubah Status Pesanan?",
-      `Status diubah menjadi "${
-        ORDER_STATUS_LABELS[newStatus] ||
-        newStatus
-      }".`,
-      [
-        {
-          text: "Batal",
-          style: "cancel",
-        },
-        {
-          text: "Ya, Ubah",
-          onPress: async () => {
-            try {
-              await updateOrderStatus(
-                order.id,
-                newStatus,
-              );
-
-              await load();
-
-              if (
-                newStatus === "ready" &&
-                order.customer_phone
-              ) {
-                Alert.alert(
-                  "Status Siap Diambil!",
-                  "Kirim pemberitahuan WhatsApp ke pelanggan sekarang?",
-                  [
-                    {
-                      text: "Nanti Saja",
-                      style: "cancel",
-                    },
-                    {
-                      text: "Kirim WhatsApp",
-                      onPress: () =>
-                        handleSendWAReady(),
-                    },
-                  ],
-                );
-              }
-            } catch (err: any) {
-              Alert.alert(
-                "Gagal ubah status",
-                err?.message || "Terjadi kesalahan.",
-              );
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  // ===================================================
   // DELETE ORDER
   // ===================================================
 
   const handleDelete = () => {
     if (!order) return;
 
-    Alert.alert(
-      "Hapus Pesanan?",
-      `Hapus pesanan ${order.order_number}?`,
-      [
-        {
-          text: "Batal",
-          style: "cancel",
-        },
-        {
-          text: "Hapus",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              await deleteOrder(order.id);
+    Alert.alert("Hapus Pesanan?", `Hapus pesanan ${order.order_number}?`, [
+      {
+        text: "Batal",
+        style: "cancel",
+      },
+      {
+        text: "Hapus",
+        style: "destructive",
+        onPress: async () => {
+          try {
+            await deleteOrder(order.id);
 
-              router.replace("/orders");
-            } catch (err: any) {
-              Alert.alert(
-                "Gagal menghapus",
-                err?.message || "Terjadi kesalahan.",
-              );
-            }
-          },
+            router.replace("/orders");
+          } catch (err: any) {
+            Alert.alert(
+              "Gagal menghapus",
+              err?.message || "Terjadi kesalahan.",
+            );
+          }
         },
-      ],
-    );
+      },
+    ]);
   };
 
   // ===================================================
@@ -1039,15 +758,9 @@ Terima kasih! 🙏
 
   if (loading) {
     return (
-      <Page
-        title="Detail Pesanan"
-        subtitle="Memuat data..."
-      >
+      <Page title="Detail Pesanan" subtitle="Memuat data...">
         <View style={s.loadingContainer}>
-          <ActivityIndicator
-            size="large"
-            color={UI.primary}
-          />
+          <ActivityIndicator size="large" color={UI.primary} />
         </View>
       </Page>
     );
@@ -1059,21 +772,14 @@ Terima kasih! 🙏
 
   if (!order) {
     return (
-      <Page
-        title="Detail Pesanan"
-        subtitle="Tidak ditemukan"
-      >
+      <Page title="Detail Pesanan" subtitle="Tidak ditemukan">
         <Card>
-          <Text style={s.emptyText}>
-            Data pesanan tidak tersedia.
-          </Text>
+          <Text style={s.emptyText}>Data pesanan tidak tersedia.</Text>
 
           <Button
             title="Kembali"
             secondary
-            onPress={() =>
-              router.replace("/orders")
-            }
+            onPress={() => router.replace("/orders")}
           />
         </Card>
       </Page>
@@ -1084,28 +790,17 @@ Terima kasih! 🙏
   // ORDER DATA
   // ===================================================
 
-  const badge =
-    ORDER_STATUS_BADGE[order.status] || {
-      bg: UI.inset,
-      text: UI.text,
-    };
-
-  const isPaid =
-    order.payment_status === "paid" ||
-    Number(order.remaining) <= 0;
-
-  const nextStatus =
-    NEXT_STATUS[order.status];
+  const quotaKgUsed = (order.member_usage_details || []).reduce(
+    (sum: number, d: any) => sum + (Number(d.order_kg_used) || 0),
+    0,
+  );
 
   // ===================================================
   // RENDER
   // ===================================================
 
   return (
-    <Page
-      title="Detail Pesanan"
-      subtitle={order.order_number}
-    >
+    <Page title="Detail Pesanan" subtitle={order.order_number}>
       {/* ============================================= */}
       {/* ORDER IDENTITY */}
       {/* ============================================= */}
@@ -1113,151 +808,78 @@ Terima kasih! 🙏
       <View style={s.card}>
         <View style={s.topRow}>
           <View style={{ flex: 1 }}>
-            <Text style={s.orderNumber}>
-              {order.order_number}
-            </Text>
+            <Text style={s.orderNumber}>{order.order_number}</Text>
 
-            <Text style={s.muted}>
-              {order.order_date}
-            </Text>
+            <Text style={s.muted}>{order.order_date}</Text>
           </View>
+
         </View>
 
         <View style={s.divider} />
 
         <View style={s.customerRow}>
           <View style={s.avatar}>
-            <User
-              size={20}
-              color={UI.primary}
-            />
+            <User size={20} color={UI.primary} />
           </View>
 
           <View style={{ flex: 1 }}>
-            <Text style={s.customerName}>
-              {order.customer_name}
-            </Text>
+            <Text style={s.customerName}>{order.customer_name}</Text>
 
             <Text style={s.muted}>
-              {order.customer_phone ||
-                "Tanpa nomor telepon"}
+              {order.customer_phone || "Tanpa nomor telepon"}
             </Text>
           </View>
         </View>
 
         {order.estimated_completion && (
           <View style={s.metaRow}>
-            <Clock
-              size={14}
-              color={UI.muted}
-            />
+            <Clock size={14} color={UI.muted} />
 
             <Text style={s.muted}>
-              Estimasi Selesai:{" "}
-              {order.estimated_completion}
+              Estimasi Selesai: {order.estimated_completion}
             </Text>
           </View>
         )}
 
-        {order.completed_at && (
-          <View style={s.metaRow}>
-            <Check
-              size={14}
-              color={UI.green}
-            />
-
-            <Text
-              style={[
-                s.muted,
-                { color: UI.green },
-              ]}
-            >
-              Selesai Pada: {order.completed_at}
-            </Text>
-          </View>
-        )}
       </View>
 
       {/* ============================================= */}
       {/* MAIN ACTIONS */}
       {/* ============================================= */}
 
-      <Text style={s.sectionHeader}>
-        AKSI PESANAN
-      </Text>
+      <Text style={s.sectionHeader}>AKSI PESANAN</Text>
 
       <View style={s.actionGrid}>
-        <Pressable
-          onPress={handlePrintReceipt}
-          style={s.actionCard}
-        >
+        <Pressable onPress={handlePrintReceipt} style={s.actionCard}>
           <View
-            style={[
-              s.actionIcon,
-              {
-                backgroundColor: UI.primaryLight,
-              },
-            ]}
+            style={[s.actionIcon, { backgroundColor: UI.primaryLight }]}
           >
-            <Printer
-              size={20}
-              color={UI.primary}
-            />
+            <Printer size={20} color={UI.primary} />
           </View>
 
-          <Text style={s.actionTitle}>
-            Cetak Struk
-          </Text>
+          <Text style={s.actionTitle}>Cetak Struk</Text>
         </Pressable>
 
         <Pressable
-          onPress={() =>
-            setLabelModalVisible(true)
-          }
+          onPress={() => setLabelModalVisible(true)}
           style={s.actionCard}
         >
-          <View
-            style={[
-              s.actionIcon,
-              {
-                backgroundColor: UI.amberLight,
-              },
-            ]}
-          >
-            <Tag
-              size={20}
-              color={UI.amber}
-            />
+          <View style={[s.actionIcon, { backgroundColor: UI.amberLight }]}>
+            <Tag size={20} color={UI.amber} />
           </View>
 
-          <Text style={s.actionTitle}>
-            Cetak Label
-          </Text>
+          <Text style={s.actionTitle}>Cetak Label</Text>
         </Pressable>
 
         <Pressable
-          onPress={() =>
-            setWaModalVisible(true)
-          }
+          onPress={() => setWaModalVisible(true)}
           style={s.actionCard}
         >
-          <View
-            style={[
-              s.actionIcon,
-              {
-                backgroundColor: UI.greenLight,
-              },
-            ]}
-          >
-            <Send
-              size={20}
-              color={UI.green}
-            />
+          <View style={[s.actionIcon, { backgroundColor: UI.greenLight }]}>
+            <Send size={20} color={UI.green} />
           </View>
 
-          <Text style={s.actionTitle}>
-            Kirim WA
-          </Text>
+          <Text style={s.actionTitle}>Kirim WA</Text>
         </Pressable>
       </View>
 
@@ -1269,14 +891,9 @@ Terima kasih! 🙏
         <View style={s.memberBanner}>
           <View style={{ flex: 1 }}>
             <View style={s.memberBannerHeading}>
-              <Award
-                size={18}
-                color={UI.amber}
-              />
+              <Award size={18} color={UI.amber} />
 
-              <Text style={s.memberBannerTitle}>
-                LANGGANAN MEMBER DIBUAT
-              </Text>
+              <Text style={s.memberBannerTitle}>LANGGANAN MEMBER DIBUAT</Text>
             </View>
 
             <Text style={s.memberBannerDesc}>
@@ -1288,20 +905,13 @@ Terima kasih! 🙏
 
           <Pressable
             onPress={() =>
-              handlePrintMemberCard(
-                order.created_subscription.id,
-              )
+              handlePrintMemberCard(order.created_subscription.id)
             }
             style={s.memberBannerBtn}
           >
-            <Printer
-              size={14}
-              color={UI.white}
-            />
+            <Printer size={14} color={UI.white} />
 
-            <Text style={s.memberBannerBtnText}>
-              Cetak Kartu
-            </Text>
+            <Text style={s.memberBannerBtnText}>Cetak Kartu</Text>
           </Pressable>
         </View>
       )}
@@ -1310,154 +920,145 @@ Terima kasih! 🙏
       {/* ITEMS AND PAYMENT */}
       {/* ============================================= */}
 
-      <Text style={s.sectionHeader}>
-        RINCIAN ITEM & PEMBAYARAN
-      </Text>
+      <Text style={s.sectionHeader}>RINCIAN ITEM & PEMBAYARAN</Text>
 
       <View style={s.card}>
         {order.items?.map((item: any) => (
-          <View
-            key={item.id}
-            style={s.itemRow}
-          >
+          <View key={item.id} style={s.itemRow}>
             <View style={{ flex: 1 }}>
-              <Text style={s.itemName}>
-                {item.service_name}
-              </Text>
+              <Text style={s.itemName}>{item.service_name}</Text>
 
               <Text style={s.muted}>
-                {item.quantity} {item.unit} ×{" "}
-                {money(item.price)}
+                {item.quantity} {item.unit} × {money(item.price)}
               </Text>
 
               {item.paid_by_subscription_id && (
-                <Text style={s.quotaTag}>
-                  ✓ Potong Kuota Paket Member
-                </Text>
+                <Text style={s.quotaTag}>✓ Potong Kuota Paket Member</Text>
               )}
             </View>
 
-            <Text style={s.itemSubtotal}>
-              {money(item.subtotal)}
-            </Text>
+            <Text style={s.itemSubtotal}>{money(item.subtotal)}</Text>
           </View>
         ))}
 
         <View style={s.divider} />
 
-        <View style={s.feeRow}>
-          <Text style={s.muted}>
-            Subtotal:
-          </Text>
+        {isQuotaOrder ? (
+          <>
+            <View style={s.feeRow}>
+              <Text style={s.muted}>Pemakaian Kuota:</Text>
 
-          <Text style={s.feeVal}>
-            {money(order.subtotal)}
-          </Text>
-        </View>
+              <Text style={[s.feeVal, { color: UI.green }]}>
+                {quotaKgUsed} KG
+              </Text>
+            </View>
 
-        {order.member_discount > 0 && (
-          <View style={s.feeRow}>
-            <Text
-              style={[
-                s.muted,
-                { color: UI.green },
-              ]}
-            >
-              Potongan Member:
-            </Text>
+            <View style={s.feeRow}>
+              <Text style={s.muted}>Biaya order ini:</Text>
 
-            <Text
-              style={[
-                s.feeVal,
-                { color: UI.green },
-              ]}
-            >
-              - {money(order.member_discount)}
-            </Text>
-          </View>
-        )}
+              <Text style={[s.feeVal, { color: UI.green }]}>
+                Rp0 (Kuota Paket)
+              </Text>
+            </View>
 
-        {order.discount > 0 && (
-          <View style={s.feeRow}>
-            <Text
-              style={[
-                s.muted,
-                { color: UI.red },
-              ]}
-            >
-              Diskon Manual:
-            </Text>
+            {(order.member_usage_details || []).map((d: any) => (
+              <Text
+                key={d.subscription_id}
+                style={[s.muted, { marginBottom: 4 }]}
+              >
+                {d.package_name} · {d.member_no} · sisa kuota {d.remaining_kg} KG
+              </Text>
+            ))}
 
-            <Text
-              style={[
-                s.feeVal,
-                { color: UI.red },
-              ]}
-            >
-              - {money(order.discount)}
-            </Text>
-          </View>
+            <View style={s.divider} />
+          </>
+        ) : (
+          <>
+            <View style={s.feeRow}>
+              <Text style={s.muted}>Subtotal:</Text>
+
+              <Text style={s.feeVal}>{money(order.subtotal)}</Text>
+            </View>
+
+            {order.member_discount > 0 && (
+              <View style={s.feeRow}>
+                <Text style={[s.muted, { color: UI.green }]}>
+                  Potongan Member:
+                </Text>
+
+                <Text style={[s.feeVal, { color: UI.green }]}>
+                  - {money(order.member_discount)}
+                </Text>
+              </View>
+            )}
+
+            {order.discount > 0 && (
+              <View style={s.feeRow}>
+                <Text style={[s.muted, { color: UI.red }]}>
+                  Diskon Manual:
+                </Text>
+
+                <Text style={[s.feeVal, { color: UI.red }]}>
+                  - {money(order.discount)}
+                </Text>
+              </View>
+            )}
+          </>
         )}
 
         <View style={s.feeRow}>
           <Text style={s.totalLabel}>
-            TOTAL AKHIR:
+            {isQuotaOrder ? "TAGIHAN PAKET:" : "TOTAL AKHIR:"}
           </Text>
 
-          <Text style={s.totalVal}>
-            {money(order.total)}
+          <Text style={s.totalVal}>{money(orderTotal)}</Text>
+        </View>
+
+        <View style={s.feeRow}>
+          <Text style={s.muted}>Sudah Dibayar:</Text>
+
+          <Text style={[s.feeVal, { color: UI.green }]}>
+            {money(paidAmount)}
           </Text>
         </View>
 
         <View style={s.feeRow}>
-          <Text style={s.muted}>
-            Sudah Dibayar:
-          </Text>
-
-          <Text
-            style={[
-              s.feeVal,
-              { color: UI.green },
-            ]}
-          >
-            {money(order.paid)}
-          </Text>
-        </View>
-
-        <View style={s.feeRow}>
-          <Text style={s.muted}>
-            Sisa Tagihan:
-          </Text>
+          <Text style={s.muted}>Sisa Tagihan:</Text>
 
           <Text
             style={[
               s.feeVal,
               {
-                color: isPaid
-                  ? UI.green
-                  : UI.red,
+                color: isPaid ? UI.green : UI.red,
                 fontWeight: "900",
               },
             ]}
           >
-            {isPaid
-              ? "LUNAS ✓"
-              : money(order.remaining)}
+            {isPaid ? "LUNAS ✓" : money(remainingAmount)}
           </Text>
         </View>
 
-        {!isPaid && (
+        {isQuotaOrder && order.billing_order_number && (
+          <Text style={s.muted}>
+            Pembayaran dicatat pada order pembelian paket{" "}
+            {order.billing_order_number}.
+          </Text>
+        )}
+
+        {!isPaid && billingOrderId && (
           <View style={{ marginTop: 12 }}>
             <Button
-              title="+ Catat Pembayaran Tagihan"
+              title={
+                isQuotaOrder
+                  ? "+ Catat Pembayaran Paket"
+                  : "+ Catat Pembayaran Tagihan"
+              }
               onPress={() =>
                 router.push({
                   pathname: "/payments/create",
                   params: {
-                    orderId: String(order.id),
-                    remaining: String(
-                      order.remaining,
-                    ),
+                    orderId: String(billingOrderId),
+                    remaining: String(remainingAmount),
                   },
                 })
               }
@@ -1470,18 +1071,10 @@ Terima kasih! 🙏
       {/* DELETE ORDER */}
       {/* ============================================= */}
 
-      <Pressable
-        onPress={handleDelete}
-        style={s.deleteBtn}
-      >
-        <Trash2
-          size={16}
-          color={UI.red}
-        />
+      <Pressable onPress={handleDelete} style={s.deleteBtn}>
+        <Trash2 size={16} color={UI.red} />
 
-        <Text style={s.deleteText}>
-          Hapus Pesanan
-        </Text>
+        <Text style={s.deleteText}>Hapus Pesanan</Text>
       </Pressable>
 
       {/* ============================================= */}
@@ -1491,14 +1084,10 @@ Terima kasih! 🙏
       <PrintLabelModal
         visible={labelModalVisible}
         labelsPerSheet={labelsPerSheet}
-        onChangeLabelsPerSheet={
-          setLabelsPerSheet
-        }
+        onChangeLabelsPerSheet={setLabelsPerSheet}
         paperWidth={paperWidth}
         onChangePaperWidth={setPaperWidth}
-        onClose={() =>
-          setLabelModalVisible(false)
-        }
+        onClose={() => setLabelModalVisible(false)}
         onConfirm={handlePrintLabel}
         order={order}
         isPaid={isPaid}
@@ -1512,57 +1101,34 @@ Terima kasih! 🙏
         visible={waModalVisible}
         animationType="slide"
         transparent
-        onRequestClose={() =>
-          setWaModalVisible(false)
-        }
+        onRequestClose={() => setWaModalVisible(false)}
       >
         <View style={s.modalBackdrop}>
           <View style={s.modalSheet}>
             <View style={s.modalHeader}>
               <View>
-                <Text style={s.modalTitle}>
-                  Kirim WhatsApp
-                </Text>
+                <Text style={s.modalTitle}>Kirim WhatsApp</Text>
 
                 <Text style={s.modalSubtitle}>
                   Pilih pesan yang ingin dikirim.
                 </Text>
               </View>
 
-              <Pressable
-                onPress={() =>
-                  setWaModalVisible(false)
-                }
-              >
-                <Text style={s.modalClose}>
-                  Batal
-                </Text>
+              <Pressable onPress={() => setWaModalVisible(false)}>
+                <Text style={s.modalClose}>Batal</Text>
               </Pressable>
             </View>
 
             <View style={s.waOptions}>
-              <Pressable
-                onPress={handleSendWAInvoice}
-                style={s.waBtn}
-              >
+              <Pressable onPress={handleSendWAInvoice} style={s.waBtn}>
                 <View
-                  style={[
-                    s.waIcon,
-                    {
-                      backgroundColor: UI.primaryLight,
-                    },
-                  ]}
+                  style={[s.waIcon, { backgroundColor: UI.primaryLight }]}
                 >
-                  <FileText
-                    size={20}
-                    color={UI.primary}
-                  />
+                  <FileText size={20} color={UI.primary} />
                 </View>
 
                 <View style={{ flex: 1 }}>
-                  <Text style={s.waTitle}>
-                    Kirim Invoice Lengkap
-                  </Text>
+                  <Text style={s.waTitle}>Kirim Invoice Lengkap</Text>
 
                   <Text style={s.muted}>
                     Rincian layanan & status pembayaran
@@ -1570,34 +1136,6 @@ Terima kasih! 🙏
                 </View>
               </Pressable>
 
-              <Pressable
-                onPress={handleSendWAReady}
-                style={s.waBtn}
-              >
-                <View
-                  style={[
-                    s.waIcon,
-                    {
-                      backgroundColor: UI.greenLight,
-                    },
-                  ]}
-                >
-                  <Check
-                    size={20}
-                    color={UI.green}
-                  />
-                </View>
-
-                <View style={{ flex: 1 }}>
-                  <Text style={s.waTitle}>
-                    Cucian Siap Diambil
-                  </Text>
-
-                  <Text style={s.muted}>
-                    Notifikasi pengambilan pakaian
-                  </Text>
-                </View>
-              </Pressable>
             </View>
           </View>
         </View>
@@ -1657,6 +1195,7 @@ const s = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "flex-start",
+    gap: 10,
   },
 
   orderNumber: {
@@ -1665,16 +1204,6 @@ const s = StyleSheet.create({
     color: UI.text,
   },
 
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 5,
-  },
-
-  statusBadgeText: {
-    fontSize: 10,
-    fontWeight: "900",
-  },
 
   customerRow: {
     flexDirection: "row",
@@ -1783,62 +1312,6 @@ const s = StyleSheet.create({
     color: UI.white,
   },
 
-  // STATUS
-  nextStatusBtn: {
-    backgroundColor: UI.primary,
-    borderRadius: 8,
-    paddingVertical: 12,
-    alignItems: "center",
-    marginBottom: 10,
-  },
-
-  nextStatusText: {
-    fontSize: 12,
-    fontWeight: "900",
-    color: UI.white,
-  },
-
-  doneBox: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: 10,
-    backgroundColor: UI.greenLight,
-    borderRadius: 6,
-    marginBottom: 10,
-  },
-
-  doneText: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: UI.green,
-  },
-
-  chipsRow: {
-    flexDirection: "row",
-    gap: 6,
-    flexWrap: "wrap",
-  },
-
-  chip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: UI.border,
-    backgroundColor: UI.background,
-  },
-
-  chipActive: {
-    backgroundColor: UI.primary,
-    borderColor: UI.primary,
-  },
-
-  chipText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: UI.muted,
-  },
 
   // ITEMS AND PAYMENT
   itemRow: {

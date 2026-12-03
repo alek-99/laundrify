@@ -7,14 +7,8 @@ import Wallet from "lucide-react-native/icons/wallet";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
-import {
-  ORDER_FILTER_OPTIONS,
-  ORDER_STATUS_BADGE,
-  ORDER_STATUS_LABELS,
-} from "../../constants/order.presentation";
 import { AddButton, C, Empty, Page, SearchBox, money } from "../../components/ui";
 import { getOrders } from "../../services/order.service";
-import type { OrderStatus } from "../../types/database";
 import { formatDateShort } from "../../utils/format";
 
 const UI = {
@@ -26,19 +20,8 @@ const UI = {
   primary: C.primary,
   green: "#15803D",
   red: "#DC2626",
+  orange: "#D97706",
 };
-
-interface StatusFilterBarProps {
-  selected?: OrderStatus;
-  onSelect: (value?: OrderStatus) => void;
-}
-
-export const StatusFilterBar = memo(function StatusFilterBar({
-  selected: _selected,
-  onSelect: _onSelect,
-}: StatusFilterBarProps) {
-  return null;
-});
 
 interface OrderListItemProps {
   order: any;
@@ -51,12 +34,29 @@ export const OrderListItem = memo(function OrderListItem({
   isLast,
   onPress,
 }: OrderListItemProps) {
-  const badge = ORDER_STATUS_BADGE[order.status] || {
-    bg: "#E5E7EB",
-    text: "#4B5563",
-  };
-  const remaining = Number(order.remaining) || 0;
-  const isPaid = order.payment_status === "paid" || remaining <= 0;
+  // Angka sudah dihitung di service:
+  // - order reguler / pembelian paket  -> total order itu sendiri
+  // - order pemakaian kuota member     -> tagihan order pembelian paket
+  const isQuota = Boolean(order.is_quota_order);
+  const total = Math.max(0, Number(order.total) || 0);
+  const paid = Math.max(0, Number(order.paid) || 0);
+  const remaining = Math.max(0, Number(order.remaining ?? total - paid) || 0);
+
+  const paymentStatus = remaining <= 0 ? "paid" : paid > 0 ? "partial" : "unpaid";
+
+  const paymentLabel =
+    paymentStatus === "paid"
+      ? "LUNAS ✓"
+      : paymentStatus === "partial"
+        ? `SEBAGIAN • Sisa ${money(remaining)}`
+        : `BELUM LUNAS • Sisa ${money(remaining)}`;
+
+  const paymentColor =
+    paymentStatus === "paid"
+      ? UI.green
+      : paymentStatus === "partial"
+        ? UI.orange
+        : UI.red;
 
   return (
     <Pressable
@@ -75,9 +75,7 @@ export const OrderListItem = memo(function OrderListItem({
         <View style={{ flex: 1 }}>
           <View style={styles.itemHeaderLine}>
             <Text style={styles.orderNumber}>{order.order_number}</Text>
-            <Text style={styles.orderDate}>
-              {formatDateShort(order.order_date)}
-            </Text>
+            <Text style={styles.orderDate}>{formatDateShort(order.order_date)}</Text>
           </View>
           <Text numberOfLines={1} style={styles.customerName}>
             {order.customer_name}
@@ -88,12 +86,19 @@ export const OrderListItem = memo(function OrderListItem({
       </View>
 
       <View style={styles.itemMetaRow}>
-        <View style={{ alignItems: "flex-end", flex: 1 }}>
-          <Text style={styles.totalText}>{money(order.total)}</Text>
-          {order.member_discount > 0 && (
+        <View style={{ flex: 1 }}>
+          <Text style={styles.totalText}>Total Tagihan: {money(total)}</Text>
+          {isQuota ? (
             <Text style={styles.memberDiscountText}>
-              Potongan Member {money(order.member_discount)}
+              Tagihan Paket Member
+              {order.package_order_number ? ` · ${order.package_order_number}` : ""}
             </Text>
+          ) : (
+            Number(order.member_discount) > 0 && (
+              <Text style={styles.memberDiscountText}>
+                Potongan Member {money(order.member_discount)}
+              </Text>
+            )
           )}
         </View>
       </View>
@@ -101,11 +106,24 @@ export const OrderListItem = memo(function OrderListItem({
       <View style={styles.paymentFooter}>
         <View style={styles.paymentLabelRow}>
           <Wallet size={13} color={UI.muted} />
-          <Text style={styles.paymentLabel}>Status Bayar:</Text>
+          <Text style={styles.paymentLabel}>
+            {isQuota ? "Status Bayar Paket:" : "Status Bayar Order:"}
+          </Text>
         </View>
-        <Text style={[styles.paymentValue, { color: isPaid ? UI.green : UI.red }]}>
-          {isPaid ? "LUNAS ✓" : `Sisa ${money(remaining)}`}
+        <Text
+          numberOfLines={2}
+          style={[
+            styles.paymentValue,
+            { color: paymentColor, flexShrink: 1, textAlign: "right" },
+          ]}
+        >
+          {paymentLabel}
         </Text>
+      </View>
+
+      <View style={styles.paymentBreakdown}>
+        <Text style={styles.paymentDetail}>Sudah dibayar: {money(paid)}</Text>
+        <Text style={styles.paymentDetail}>Sisa tagihan: {money(remaining)}</Text>
       </View>
     </Pressable>
   );
@@ -114,19 +132,17 @@ export const OrderListItem = memo(function OrderListItem({
 export default function Orders() {
   const [rows, setRows] = useState<any[]>([]);
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState<OrderStatus | undefined>();
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const isMounted = useRef(true);
   const queryRef = useRef(q);
-  const statusRef = useRef(status);
   const hasLoadedOnce = useRef(false);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
     queryRef.current = q;
-    statusRef.current = status;
-  }, [q, status]);
+  }, [q]);
 
   useEffect(() => {
     isMounted.current = true;
@@ -136,9 +152,10 @@ export default function Orders() {
   }, []);
 
   const fetchOrders = useCallback(
-    async (searchValue: string, statusValue: OrderStatus | undefined) => {
-      const showFullSpinner = !hasLoadedOnce.current;
-      if (showFullSpinner) {
+    async (searchValue: string) => {
+      const requestId = ++requestIdRef.current;
+
+      if (!hasLoadedOnce.current) {
         setInitialLoading(true);
       } else {
         setRefreshing(true);
@@ -147,42 +164,38 @@ export default function Orders() {
       try {
         const data = await getOrders({
           search: searchValue.trim(),
-          status: statusValue,
           limit: 100,
         });
-        if (!isMounted.current) return;
+        // Abaikan respons lama yang datang terlambat
+        if (!isMounted.current || requestId !== requestIdRef.current) return;
         setRows(Array.isArray(data) ? data : []);
         hasLoadedOnce.current = true;
       } catch (err: any) {
-        if (!isMounted.current) return;
+        if (!isMounted.current || requestId !== requestIdRef.current) return;
         Alert.alert("Gagal", err?.message || "Gagal memuat data pesanan.");
       } finally {
-        if (!isMounted.current) return;
-        setInitialLoading(false);
-        setRefreshing(false);
+        if (isMounted.current && requestId === requestIdRef.current) {
+          setInitialLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [],
   );
 
-  // Muat ulang saat layar kembali fokus
+  // Muat ulang saat layar kembali fokus (mis. setelah catat pembayaran)
   useFocusEffect(
     useCallback(() => {
-      fetchOrders(queryRef.current, statusRef.current);
+      fetchOrders(queryRef.current);
     }, [fetchOrders]),
   );
 
-  // Muat ulang saat filter status berubah
-  useEffect(() => {
-    if (!hasLoadedOnce.current) return;
-    fetchOrders(queryRef.current, status);
-  }, [status, fetchOrders]);
 
   // Debounce saat mengetik kata kunci pencarian
   useEffect(() => {
     if (!hasLoadedOnce.current) return;
     const timer = setTimeout(() => {
-      fetchOrders(q, statusRef.current);
+      fetchOrders(q);
     }, 250);
     return () => clearTimeout(timer);
   }, [q, fetchOrders]);
@@ -200,6 +213,8 @@ export default function Orders() {
     [rows.length],
   );
 
+  const isFiltering = Boolean(q.trim());
+
   return (
     <Page
       title="Riwayat Pesanan"
@@ -215,8 +230,6 @@ export default function Orders() {
         />
       </View>
 
-      <StatusFilterBar selected={status} onSelect={setStatus} />
-
       <View style={styles.listHeaderRow}>
         <Text style={styles.listTitle}>Daftar Pesanan</Text>
         <Text style={styles.listCount}>
@@ -231,8 +244,12 @@ export default function Orders() {
         </View>
       ) : rows.length === 0 ? (
         <Empty
-          title="Belum ada pesanan"
-          desc="Buat pesanan pertama dari pelanggan kamu."
+          title={isFiltering ? "Pesanan tidak ditemukan" : "Belum ada pesanan"}
+          desc={
+            isFiltering
+              ? "Coba ubah kata kunci pencarian."
+              : "Buat pesanan pertama dari pelanggan kamu."
+          }
         />
       ) : (
         <View style={styles.listCard}>
@@ -242,7 +259,7 @@ export default function Orders() {
             keyExtractor={keyExtractor}
             showsVerticalScrollIndicator={false}
             refreshing={refreshing}
-            onRefresh={() => fetchOrders(queryRef.current, statusRef.current)}
+            onRefresh={() => fetchOrders(queryRef.current)}
             keyboardShouldPersistTaps="handled"
           />
         </View>
@@ -252,42 +269,6 @@ export default function Orders() {
 }
 
 const styles = StyleSheet.create({
-  filterContainer: {
-    marginTop: 14,
-    marginBottom: 16,
-  },
-  filterHeading: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: UI.dark,
-    marginBottom: 8,
-    letterSpacing: 0.5,
-  },
-  filterRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 5,
-    backgroundColor: UI.white,
-    borderWidth: 1,
-    borderColor: UI.border,
-  },
-  filterChipActive: {
-    backgroundColor: UI.primary,
-    borderColor: UI.primary,
-  },
-  filterChipText: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: UI.muted,
-  },
-  filterChipTextActive: {
-    color: UI.white,
-  },
   searchCard: {
     backgroundColor: UI.white,
     borderRadius: 6,
@@ -380,15 +361,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     marginTop: 12,
-  },
-  statusBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 4,
-  },
-  statusBadgeText: {
-    fontSize: 10,
-    fontWeight: "900",
+    gap: 10,
   },
   totalText: {
     fontSize: 14,
@@ -399,6 +372,7 @@ const styles = StyleSheet.create({
     fontSize: 9,
     color: UI.green,
     fontWeight: "700",
+    marginTop: 3,
   },
   paymentFooter: {
     backgroundColor: UI.background,
@@ -423,5 +397,17 @@ const styles = StyleSheet.create({
   paymentValue: {
     fontSize: 11,
     fontWeight: "900",
+  },
+  paymentBreakdown: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 6,
+  },
+  paymentDetail: {
+    fontSize: 10,
+    color: UI.muted,
+    fontWeight: "600",
   },
 });

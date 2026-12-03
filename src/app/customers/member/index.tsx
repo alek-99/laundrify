@@ -74,6 +74,15 @@ const statusInfo = (status: string) => {
 
 const MemberCard = memo(function MemberCard({ member }: { member: SubscriptionListRow }) {
   const status = statusInfo(member.status);
+  const paymentStatus = {
+    paid: { label: "LUNAS", color: C.green, background: C.greenLight },
+    partial: { label: "SEBAGIAN", color: C.amber, background: C.amberLight },
+    unpaid: { label: "BELUM LUNAS", color: C.red, background: C.redLight },
+  }[member.payment_status] ?? {
+    label: "BELUM LUNAS",
+    color: C.red,
+    background: C.redLight,
+  };
   const used = Math.max(0, member.used_kg);
   const remaining = Math.max(0, member.remaining_kg);
   const progress =
@@ -123,6 +132,34 @@ const MemberCard = memo(function MemberCard({ member }: { member: SubscriptionLi
         <Text style={styles.packageType}>
           Paket {member.package_type}
         </Text>
+      </View>
+
+      <View style={styles.paymentBox}>
+        <View style={styles.paymentHeader}>
+          <Text style={styles.paymentLabel}>Status Pembayaran</Text>
+          <View style={[styles.paymentBadge, { backgroundColor: paymentStatus.background }]}>
+            <Text style={[styles.paymentBadgeText, { color: paymentStatus.color }]}>
+              {paymentStatus.label}
+            </Text>
+          </View>
+        </View>
+        <View style={styles.paymentAmounts}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.paymentAmountLabel}>Sudah Dibayar</Text>
+            <Text style={styles.paymentAmountValue}>{money(member.paid_amount)}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.paymentAmountLabel}>Sisa Tagihan</Text>
+            <Text
+              style={[
+                styles.paymentAmountValue,
+                { color: member.remaining_payment > 0 ? C.red : C.green },
+              ]}
+            >
+              {money(member.remaining_payment)}
+            </Text>
+          </View>
+        </View>
       </View>
 
       <View style={styles.quotaNumbers}>
@@ -648,6 +685,49 @@ const styles = StyleSheet.create({
   packageType: {
     color: C.muted,
     fontSize: 11,
+    marginTop: 4,
+  },
+  paymentBox: {
+    backgroundColor: "#FAFBFD",
+    borderWidth: 1,
+    borderColor: C.border,
+    borderRadius: 10,
+    padding: 11,
+    marginTop: 12,
+  },
+  paymentHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  paymentLabel: {
+    color: C.muted,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  paymentBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+  },
+  paymentBadgeText: {
+    fontSize: 10,
+    fontWeight: "900",
+  },
+  paymentAmounts: {
+    flexDirection: "row",
+    gap: 12,
+    marginTop: 11,
+  },
+  paymentAmountLabel: {
+    color: C.muted,
+    fontSize: 10,
+  },
+  paymentAmountValue: {
+    color: C.text,
+    fontSize: 12,
+    fontWeight: "800",
     marginTop: 4,
   },
   quotaNumbers: {

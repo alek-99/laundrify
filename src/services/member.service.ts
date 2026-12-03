@@ -9,6 +9,16 @@ import type {
 export type SubscriptionListRow = MemberSubscriptionWithBalance & {
   customer_name: string;
   customer_phone: string | null;
+  payment_status: "paid" | "partial" | "unpaid";
+  paid_amount: number;
+  remaining_payment: number;
+};
+
+export type ActiveSubscriptionWithPayment = MemberSubscriptionWithBalance & {
+  payment_status: "paid" | "partial" | "unpaid";
+  package_total: number;
+  paid_amount: number;
+  remaining_payment: number;
 };
 
 export type MemberUsageWithOrder = MemberUsage & {
@@ -67,7 +77,7 @@ export class MemberService {
   }
 
   /**
-   * Ambil daftar membership berhalaman beserta saldo kuota (filter di SQL sebelum agregasi).
+   * Ambil daftar membership berhalaman beserta saldo kuota dan status pembayaran.
    */
   static async getAllSubscriptions(
     options:
@@ -112,9 +122,19 @@ export class MemberService {
          SELECT
            s.*,
            c.name AS customer_name,
-           c.phone AS customer_phone
+           c.phone AS customer_phone,
+           o.total AS purchase_order_total,
+           o.paid_amount AS order_paid_amount,
+           pay.total_paid AS payment_total
          FROM member_subscriptions s
          INNER JOIN customers c ON c.id = s.customer_id
+         LEFT JOIN orders o ON o.id = s.purchase_order_id
+         LEFT JOIN (
+           SELECT order_id, SUM(amount) AS total_paid
+           FROM payments
+           WHERE is_void = 0
+           GROUP BY order_id
+         ) pay ON pay.order_id = o.id
          ${whereSql}
          ORDER BY
            CASE s.status
@@ -129,7 +149,21 @@ export class MemberService {
        SELECT
          p.*,
          COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS used_kg,
-         p.quota_kg - COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS remaining_kg
+         p.quota_kg - COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS remaining_kg,
+         CASE
+           WHEN p.purchase_order_id IS NULL THEN 'paid'
+           WHEN COALESCE(p.payment_total, p.order_paid_amount, 0) >= COALESCE(p.purchase_order_total, p.price_paid, 0) THEN 'paid'
+           WHEN COALESCE(p.payment_total, p.order_paid_amount, 0) > 0 THEN 'partial'
+           ELSE 'unpaid'
+         END AS payment_status,
+         CASE
+           WHEN p.purchase_order_id IS NULL THEN COALESCE(p.price_paid, 0)
+           ELSE COALESCE(p.payment_total, p.order_paid_amount, 0)
+         END AS paid_amount,
+         CASE
+           WHEN p.purchase_order_id IS NULL THEN 0
+           ELSE MAX(0, COALESCE(p.purchase_order_total, p.price_paid, 0) - COALESCE(p.payment_total, p.order_paid_amount, 0))
+         END AS remaining_payment
        FROM page p
        LEFT JOIN member_usages u ON u.subscription_id = p.id
        GROUP BY p.id
@@ -152,6 +186,7 @@ export class MemberService {
       hasMore,
     };
   }
+
   static async getMemberPackages(): Promise<MemberPackage[]> {
     const db = await getDatabase();
     return db.getAllAsync<MemberPackage>(
@@ -165,22 +200,47 @@ export class MemberService {
   static async getCustomerActiveSubscriptions(
     customerId: number,
     packageType?: PackageType,
-  ): Promise<MemberSubscriptionWithBalance[]> {
+  ): Promise<ActiveSubscriptionWithPayment[]> {
     const db = await getDatabase();
     const params: any[] = [customerId];
     let typeFilter = "";
     if (packageType) {
-      typeFilter = "AND package_type = ?";
+      typeFilter = "AND vsb.package_type = ?";
       params.push(packageType);
     }
 
-    return db.getAllAsync<MemberSubscriptionWithBalance>(
-      `SELECT * FROM v_subscription_balance
-       WHERE customer_id = ?
-         AND status = 'active'
-         AND remaining_kg > 0
+    return db.getAllAsync<ActiveSubscriptionWithPayment>(
+      `SELECT
+         vsb.*,
+         CASE
+           WHEN s.purchase_order_id IS NULL THEN 'paid'
+           WHEN COALESCE(pay.total_paid, o.paid_amount, 0) >= COALESCE(o.total, s.price_paid, 0) THEN 'paid'
+           WHEN COALESCE(pay.total_paid, o.paid_amount, 0) > 0 THEN 'partial'
+           ELSE 'unpaid'
+         END AS payment_status,
+         COALESCE(o.total, s.price_paid, 0) AS package_total,
+         CASE
+           WHEN s.purchase_order_id IS NULL THEN COALESCE(s.price_paid, 0)
+           ELSE COALESCE(pay.total_paid, o.paid_amount, 0)
+         END AS paid_amount,
+         CASE
+           WHEN s.purchase_order_id IS NULL THEN 0
+           ELSE MAX(0, COALESCE(o.total, s.price_paid, 0) - COALESCE(pay.total_paid, o.paid_amount, 0))
+         END AS remaining_payment
+       FROM v_subscription_balance vsb
+       INNER JOIN member_subscriptions s ON s.id = vsb.id
+       LEFT JOIN orders o ON o.id = s.purchase_order_id
+       LEFT JOIN (
+         SELECT order_id, SUM(amount) AS total_paid
+         FROM payments
+         WHERE is_void = 0
+         GROUP BY order_id
+       ) pay ON pay.order_id = o.id
+       WHERE vsb.customer_id = ?
+         AND vsb.status = 'active'
+         AND vsb.remaining_kg > 0
          ${typeFilter}
-       ORDER BY id ASC`,
+       ORDER BY vsb.id ASC`,
       ...params,
     );
   }
@@ -199,7 +259,7 @@ export class MemberService {
   }
 
   /**
-   * Ambil detail kartu langganan lengkap dengan data pelanggan dan riwayat pemakaian order
+   * Ambil detail kartu langganan lengkap dengan data pelanggan, pembayaran, dan riwayat pemakaian order
    */
   static async getSubscriptionDetail(
     id: number,
@@ -211,9 +271,30 @@ export class MemberService {
          c.name AS customer_name,
          c.phone AS customer_phone,
          COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS used_kg,
-         s.quota_kg - COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS remaining_kg
+         s.quota_kg - COALESCE(SUM(CASE WHEN u.is_void = 0 THEN u.kg_used END), 0) AS remaining_kg,
+         CASE
+           WHEN s.purchase_order_id IS NULL THEN 'paid'
+           WHEN COALESCE(pay.total_paid, o.paid_amount, 0) >= COALESCE(o.total, s.price_paid, 0) THEN 'paid'
+           WHEN COALESCE(pay.total_paid, o.paid_amount, 0) > 0 THEN 'partial'
+           ELSE 'unpaid'
+         END AS payment_status,
+         CASE
+           WHEN s.purchase_order_id IS NULL THEN COALESCE(s.price_paid, 0)
+           ELSE COALESCE(pay.total_paid, o.paid_amount, 0)
+         END AS paid_amount,
+         CASE
+           WHEN s.purchase_order_id IS NULL THEN 0
+           ELSE MAX(0, COALESCE(o.total, s.price_paid, 0) - COALESCE(pay.total_paid, o.paid_amount, 0))
+         END AS remaining_payment
        FROM member_subscriptions s
        INNER JOIN customers c ON c.id = s.customer_id
+       LEFT JOIN orders o ON o.id = s.purchase_order_id
+       LEFT JOIN (
+         SELECT order_id, SUM(amount) AS total_paid
+         FROM payments
+         WHERE is_void = 0
+         GROUP BY order_id
+       ) pay ON pay.order_id = o.id
        LEFT JOIN member_usages u ON u.subscription_id = s.id
        WHERE s.id = ?
        GROUP BY s.id`,
