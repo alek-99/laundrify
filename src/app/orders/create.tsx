@@ -1,9 +1,10 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { Award, Check, Plus, Printer, Send, Shirt } from "lucide-react-native";
+import { Award, Check, Plus, Send, Shirt } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,8 @@ import {
 } from "react-native";
 
 import OrderItemCard from "@/components/order/OrderItemCard";
+import { PrintButton } from "@/components/printer/PrintButton";
+import { PrinterSelectorModal } from "@/components/printer/PrinterSelectorModal";
 import { CustomerPicker, type CustomerMode } from "../../components/CustomerPicker";
 import { Button, Field, Page, money } from "../../components/ui";
 import { getCustomerById } from "../../repositories/customer.repository";
@@ -112,9 +115,104 @@ export default function CreateOrder() {
   const [savedOrder, setSavedOrder] = useState<any>(null);
   const [createdSubscriptionId, setCreatedSubscriptionId] = useState<number | null>(null);
   const [successModalVisible, setSuccessModalVisible] = useState(false);
+  const [printerModalVisible, setPrinterModalVisible] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const pendingResumePrintRef = useRef<(() => void) | null>(null);
+  const modalTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const originalCustomerId = useRef<number | null>(null);
   const [hasExistingQuotaUsage, setHasExistingQuotaUsage] = useState(false);
+
+  const clearModalTransitionTimer = useCallback(() => {
+    if (modalTransitionTimerRef.current !== null) {
+      clearTimeout(modalTransitionTimerRef.current);
+      modalTransitionTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      pendingResumePrintRef.current = null;
+      clearModalTransitionTimer();
+    };
+  }, [clearModalTransitionTimer]);
+
+  const handleRequirePrinterSelection = useCallback(
+    (resumePrint: () => void) => {
+      if (!isMountedRef.current) return;
+      clearModalTransitionTimer();
+      pendingResumePrintRef.current = resumePrint;
+      setSuccessModalVisible(false);
+
+      const delayMs = Platform.OS === "ios" ? 250 : 0;
+      if (delayMs > 0) {
+        modalTransitionTimerRef.current = setTimeout(() => {
+          modalTransitionTimerRef.current = null;
+          if (isMountedRef.current) {
+            setPrinterModalVisible(true);
+          }
+        }, delayMs);
+      } else {
+        setPrinterModalVisible(true);
+      }
+    },
+    [clearModalTransitionTimer],
+  );
+
+  const handleClosePrinterModal = useCallback(() => {
+    clearModalTransitionTimer();
+    pendingResumePrintRef.current = null;
+    setPrinterModalVisible(false);
+
+    if (!savedOrder) return;
+
+    const delayMs = Platform.OS === "ios" ? 250 : 0;
+    if (delayMs > 0) {
+      modalTransitionTimerRef.current = setTimeout(() => {
+        modalTransitionTimerRef.current = null;
+        if (isMountedRef.current) {
+          setSuccessModalVisible(true);
+        }
+      }, delayMs);
+    } else {
+      setSuccessModalVisible(true);
+    }
+  }, [clearModalTransitionTimer, savedOrder]);
+
+  const handlePrinterConnected = useCallback(() => {
+    clearModalTransitionTimer();
+    const resume = pendingResumePrintRef.current;
+    pendingResumePrintRef.current = null;
+    setPrinterModalVisible(false);
+
+    const reopenAndResume = () => {
+      if (!isMountedRef.current) return;
+      if (savedOrder) {
+        setSuccessModalVisible(true);
+      }
+      resume?.();
+    };
+
+    const delayMs = Platform.OS === "ios" ? 250 : 0;
+    if (delayMs > 0) {
+      modalTransitionTimerRef.current = setTimeout(() => {
+        modalTransitionTimerRef.current = null;
+        reopenAndResume();
+      }, delayMs);
+    } else {
+      reopenAndResume();
+    }
+  }, [clearModalTransitionTimer, savedOrder]);
+
+  const handleDismissSuccessModal = useCallback(() => {
+    clearModalTransitionTimer();
+    pendingResumePrintRef.current = null;
+    setSuccessModalVisible(false);
+    router.replace("/orders");
+  }, [clearModalTransitionTimer]);
 
   // Muat layanan & paket member
   useFocusEffect(
@@ -977,10 +1075,7 @@ export default function CreateOrder() {
         visible={successModalVisible}
         animationType="fade"
         transparent
-        onRequestClose={() => {
-          setSuccessModalVisible(false);
-          router.replace("/orders");
-        }}
+        onRequestClose={handleDismissSuccessModal}
       >
         <View style={s.modalBackdrop}>
           <View style={s.successBox}>
@@ -1008,20 +1103,25 @@ export default function CreateOrder() {
                 <Text style={s.successBtnText}>KIRIM INVOICE WA</Text>
               </Pressable>
 
-              <Pressable
-                onPress={async () => {
+              <PrintButton
+                label="CETAK STRUK"
+                disableInternalModal
+                onRequirePrinterSelection={handleRequirePrinterSelection}
+                buildReceipt={async () => {
+                  if (!savedOrder) throw new Error("Data pesanan belum tersedia.");
+                  return PrintService.buildThermalReceiptPayload(savedOrder);
+                }}
+                onFallbackHtmlPrint={async () => {
                   if (!savedOrder) return;
-                  try {
-                    await PrintService.printReceipt(savedOrder);
-                  } catch (err: any) {
-                    Alert.alert("Gagal cetak", err?.message || "Printer tidak siap.");
+                  await PrintService.printReceipt(savedOrder);
+                }}
+                onPrintSuccess={(source) => {
+                  if (source === "thermal" && savedOrder?.id) {
+                    void PrintService.recordReceiptPrintLog(savedOrder.id);
                   }
                 }}
-                style={[s.successBtn, { backgroundColor: UI.primary }]}
-              >
-                <Printer size={16} color={UI.white} />
-                <Text style={s.successBtnText}>CETAK STRUK</Text>
-              </Pressable>
+                disabled={!savedOrder}
+              />
 
               {createdSubscriptionId && (
                 <Pressable
@@ -1040,10 +1140,7 @@ export default function CreateOrder() {
               )}
 
               <Pressable
-                onPress={() => {
-                  setSuccessModalVisible(false);
-                  router.replace("/orders");
-                }}
+                onPress={handleDismissSuccessModal}
                 style={[s.successBtn, { backgroundColor: UI.background }]}
               >
                 <Text style={[s.successBtnText, { color: UI.text }]}>
@@ -1054,6 +1151,12 @@ export default function CreateOrder() {
           </View>
         </View>
       </Modal>
+
+      <PrinterSelectorModal
+        visible={printerModalVisible}
+        onClose={handleClosePrinterModal}
+        onConnected={handlePrinterConnected}
+      />
     </Page>
   );
 }

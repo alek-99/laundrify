@@ -1,11 +1,14 @@
 import {
+  AlertCircle,
   Award,
   Check,
+  CheckCircle2,
   Clock,
   FileText,
   Minus,
   Plus,
   Printer,
+  RefreshCw,
   Send,
   Tag,
   Trash2,
@@ -21,6 +24,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -29,6 +33,7 @@ import {
   Alert,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -42,6 +47,13 @@ import {
   ORDER_STATUS_LABELS,
 } from "../../constants/order.presentation";
 
+import {
+  PrintButton,
+  PrinterStatusBadge,
+} from "@/components/printer/PrintButton";
+import { PrinterSelectorModal } from "@/components/printer/PrinterSelectorModal";
+import { useThermalPrinter } from "@/hooks/useThermalPrinter";
+import { formatSingleThermalLabel } from "@/utils/receiptFormatter";
 import {
   Button,
   Card,
@@ -80,9 +92,12 @@ const UI = {
   amber: "#B45309",
   amberLight: "#FEF3C7",
   red: "#DC2626",
+  redLight: "#FEE2E2",
 };
 
 type ThermalPaperWidth = 58 | 88;
+const LABEL_COUNT_PRESETS = [1, 2, 3, 4] as const;
+const MAX_LABEL_COUNT = 20;
 
 // Pastikan path ini sesuai lokasi OrderDetail.tsx.
 const PREMIUM_LOGO_ASSET = require("@/assets/images/premiumlogo.png");
@@ -272,7 +287,7 @@ function SheetLabelItem({
         />
 
         <Text style={s.labelNumber}>
-          {slotNumber}/{totalSlots}
+          LABEL {slotNumber} / {totalSlots}
         </Text>
       </View>
 
@@ -344,10 +359,16 @@ interface PrintLabelModalProps {
   paperWidth: ThermalPaperWidth;
   onChangePaperWidth: (width: ThermalPaperWidth) => void;
   onClose: () => void;
-  onConfirm: (
-    countPerSheet: number,
-    paperWidth: ThermalPaperWidth,
-  ) => void;
+  onPrintNext: () => void;
+  onReprintLabel: (labelIndex: number) => void;
+  onOpenPrinterSelector: () => void;
+  printedCount: number;
+  isPrintingLabel: boolean;
+  printingLabelNumber: number | null;
+  isReprintingLabel: boolean;
+  reprintedLabel: number | null;
+  printError: string | null;
+  isNativeSupported: boolean;
   order: any;
   isPaid: boolean;
 }
@@ -359,24 +380,40 @@ export function PrintLabelModal({
   paperWidth,
   onChangePaperWidth,
   onClose,
-  onConfirm,
+  onPrintNext,
+  onReprintLabel,
+  onOpenPrinterSelector,
+  printedCount,
+  isPrintingLabel,
+  printingLabelNumber,
+  isReprintingLabel,
+  reprintedLabel,
+  printError,
+  isNativeSupported,
   order,
   isPaid,
 }: PrintLabelModalProps) {
-  const count = Math.min(
-    3,
-    Math.max(2, Number(labelsPerSheet) || 3),
-  );
+  const parsedCount = Number(labelsPerSheet);
+  const count =
+    Number.isFinite(parsedCount) && parsedCount >= 1
+      ? Math.min(MAX_LABEL_COUNT, Math.floor(parsedCount))
+      : 1;
 
-  const slots = Array.from(
-    { length: count },
-    (_, i) => i + 1,
+  const isSessionStarted = printedCount > 0;
+  const isCompleted = printedCount >= count;
+  const isMidway = isSessionStarted && !isCompleted;
+  const controlsLocked = isPrintingLabel || isSessionStarted;
+  const activeLabelNumber = isCompleted ? count : printedCount + 1;
+  const progressPercent = Math.min(
+    100,
+    Math.round((printedCount / count) * 100),
   );
 
   const logoText =
+    order?.business_name ||
     order?.outlet_name ||
     order?.store_name ||
-    "PREMIUM LAUNDRI";
+    "LAUNDRIFY";
 
   const logoSubtext =
     order?.outlet_tagline ||
@@ -411,6 +448,19 @@ export function PrintLabelModal({
     ? "LUNAS ✓"
     : `BELUM LUNAS (${money(order?.remaining || 0)})`;
 
+  const primaryInitialLabel =
+    count === 1
+      ? "Cetak Label"
+      : `Cetak Label 1 / ${count}`;
+
+  const primaryNextLabel = `Cetak Label Berikutnya (${printedCount + 1} / ${count}) →`;
+
+  const headerCloseText = isCompleted
+    ? "Tutup"
+    : isMidway
+      ? "Selesai"
+      : "Batal";
+
   return (
     <Modal
       visible={visible}
@@ -422,19 +472,49 @@ export function PrintLabelModal({
         <View style={s.modalSheet}>
           {/* HEADER */}
           <View style={s.modalHeader}>
-            <View>
+            <View style={{ flex: 1, paddingRight: 10 }}>
               <Text style={s.modalTitle}>
                 Cetak Label
               </Text>
 
               <Text style={s.modalSubtitle}>
-                Atur ukuran dan jumlah label.
+                {isNativeSupported
+                  ? "Cetak satu per satu di printer thermal — tinggal sobek."
+                  : "Atur ukuran dan jumlah label pesanan."}
               </Text>
             </View>
 
-            <Pressable onPress={onClose}>
+            <Pressable
+              onPress={onClose}
+              disabled={isPrintingLabel}
+              style={isPrintingLabel ? s.controlDisabled : undefined}
+            >
               <Text style={s.modalClose}>
-                Batal
+                {headerCloseText}
+              </Text>
+            </Pressable>
+          </View>
+
+          {/* LIVE PRINTER STATUS BAR */}
+          <View style={s.modalPrinterBar}>
+            <PrinterStatusBadge
+              onPress={
+                isPrintingLabel
+                  ? undefined
+                  : onOpenPrinterSelector
+              }
+            />
+
+            <Pressable
+              onPress={onOpenPrinterSelector}
+              disabled={isPrintingLabel}
+              style={[
+                s.changePrinterBtn,
+                isPrintingLabel && s.controlDisabled,
+              ]}
+            >
+              <Text style={s.changePrinterText}>
+                Pilih Printer
               </Text>
             </Pressable>
           </View>
@@ -448,7 +528,12 @@ export function PrintLabelModal({
               UKURAN KERTAS
             </Text>
 
-            <View style={s.presetRow}>
+            <View
+              style={[
+                s.presetRow,
+                controlsLocked && s.controlDisabled,
+              ]}
+            >
               {([58, 88] as ThermalPaperWidth[]).map(
                 (width) => {
                   const active = paperWidth === width;
@@ -456,6 +541,7 @@ export function PrintLabelModal({
                   return (
                     <Pressable
                       key={width}
+                      disabled={controlsLocked}
                       onPress={() =>
                         onChangePaperWidth(width)
                       }
@@ -491,23 +577,29 @@ export function PrintLabelModal({
 
             {/* LABEL COUNT */}
             <Text style={s.controlLabel}>
-              JUMLAH LABEL PER KERTAS
+              JUMLAH LABEL
             </Text>
 
-            <View style={s.presetRow}>
-              {[2, 3].map((preset) => {
+            <View
+              style={[
+                s.presetRow,
+                controlsLocked && s.controlDisabled,
+              ]}
+            >
+              {LABEL_COUNT_PRESETS.map((preset) => {
                 const active = count === preset;
 
                 return (
                   <Pressable
                     key={preset}
+                    disabled={controlsLocked}
                     onPress={() =>
                       onChangeLabelsPerSheet(
                         String(preset),
                       )
                     }
                     style={[
-                      s.presetBtn,
+                      s.presetChipBtn,
                       active && s.presetBtnActive,
                     ]}
                   >
@@ -517,7 +609,7 @@ export function PrintLabelModal({
                         active && s.presetBtnTextActive,
                       ]}
                     >
-                      {preset} Label
+                      {preset}
                     </Text>
 
                     <Text
@@ -526,9 +618,7 @@ export function PrintLabelModal({
                         active && s.presetSubTextActive,
                       ]}
                     >
-                      {preset === 3
-                        ? "Hemat kertas"
-                        : "Lebih lega"}
+                      Label
                     </Text>
                   </Pressable>
                 );
@@ -536,25 +626,37 @@ export function PrintLabelModal({
             </View>
 
             {/* MANUAL STEPPER */}
-            <View style={s.copiesRow}>
-              <View>
+            <View
+              style={[
+                s.copiesRow,
+                controlsLocked && s.controlDisabled,
+              ]}
+            >
+              <View style={{ flex: 1, paddingRight: 8 }}>
                 <Text style={s.copiesLabel}>
                   Jumlah label
                 </Text>
 
                 <Text style={s.copiesHint}>
-                  Pilih 2 atau 3 label
+                  {isSessionStarted
+                    ? "Terkunci selama proses cetak berjalan"
+                    : `Pilih 1 sampai ${MAX_LABEL_COUNT} label`}
                 </Text>
               </View>
 
               <View style={s.stepper}>
                 <Pressable
+                  disabled={controlsLocked || count <= 1}
                   onPress={() =>
                     onChangeLabelsPerSheet(
-                      String(Math.max(2, count - 1)),
+                      String(Math.max(1, count - 1)),
                     )
                   }
-                  style={s.stepperBtn}
+                  style={[
+                    s.stepperBtn,
+                    (controlsLocked || count <= 1) &&
+                      s.controlDisabled,
+                  ]}
                 >
                   <Minus
                     size={16}
@@ -563,36 +665,47 @@ export function PrintLabelModal({
                 </Pressable>
 
                 <TextInput
-                  value={String(count)}
+                  editable={!controlsLocked}
+                  value={labelsPerSheet}
                   onChangeText={(value) => {
-                    const num = Number(
-                      value.replace(/[^0-9]/g, ""),
+                    const digits = value.replace(
+                      /[^0-9]/g,
+                      "",
                     );
-
-                    if (!num) {
-                      onChangeLabelsPerSheet("2");
-                    } else {
-                      onChangeLabelsPerSheet(
-                        String(
-                          Math.min(
-                            3,
-                            Math.max(2, num),
-                          ),
-                        ),
-                      );
+                    if (!digits) {
+                      onChangeLabelsPerSheet("");
+                      return;
                     }
+                    const num = Math.min(
+                      MAX_LABEL_COUNT,
+                      Math.max(1, Number(digits)),
+                    );
+                    onChangeLabelsPerSheet(String(num));
+                  }}
+                  onBlur={() => {
+                    onChangeLabelsPerSheet(String(count));
                   }}
                   keyboardType="numeric"
                   style={s.stepperInput}
                 />
 
                 <Pressable
+                  disabled={
+                    controlsLocked || count >= MAX_LABEL_COUNT
+                  }
                   onPress={() =>
                     onChangeLabelsPerSheet(
-                      String(Math.min(3, count + 1)),
+                      String(
+                        Math.min(MAX_LABEL_COUNT, count + 1),
+                      ),
                     )
                   }
-                  style={s.stepperBtn}
+                  style={[
+                    s.stepperBtn,
+                    (controlsLocked ||
+                      count >= MAX_LABEL_COUNT) &&
+                      s.controlDisabled,
+                  ]}
                 >
                   <Plus
                     size={16}
@@ -605,11 +718,12 @@ export function PrintLabelModal({
             {/* PREVIEW */}
             <View style={s.previewHeader}>
               <Text style={s.controlLabel}>
-                PRATINJAU LABEL
+                PRATINJAU LABEL AKTIF
               </Text>
 
               <Text style={s.previewMeta}>
-                {paperWidth} MM · {count} LABEL
+                {paperWidth} MM · LABEL {activeLabelNumber} /{" "}
+                {count}
               </Text>
             </View>
 
@@ -628,56 +742,257 @@ export function PrintLabelModal({
                   </Text>
 
                   <Text style={s.paperTopBadge}>
-                    {count} LABEL
+                    LABEL {activeLabelNumber} / {count}
                   </Text>
                 </View>
 
                 <View style={s.sheetStack}>
-                  {slots.map((slotNumber, index) => (
-                    <View key={slotNumber}>
-                      <SheetLabelItem
-                        slotNumber={slotNumber}
-                        totalSlots={count}
-                        logoText={logoText}
-                        logoSubtext={logoSubtext}
-                        logoUri={logoUri}
-                        customerName={customerName}
-                        orderId={orderId}
-                        keterangan={keterangan}
-                        phone={phone}
-                        paymentStatusLabel={
-                          paymentStatusLabel
-                        }
-                        isPaid={isPaid}
-                        paperWidth={paperWidth}
-                      />
+                  <SheetLabelItem
+                    slotNumber={activeLabelNumber}
+                    totalSlots={count}
+                    logoText={logoText}
+                    logoSubtext={logoSubtext}
+                    logoUri={logoUri}
+                    customerName={customerName}
+                    orderId={orderId}
+                    keterangan={keterangan}
+                    phone={phone}
+                    paymentStatusLabel={paymentStatusLabel}
+                    isPaid={isPaid}
+                    paperWidth={paperWidth}
+                  />
 
-                      {index < slots.length - 1 && (
-                        <View style={s.cutLineRow}>
-                          <View style={s.cutDash} />
+                  <View style={s.cutLineRow}>
+                    <View style={s.cutDash} />
 
-                          <Text style={s.cutText}>
-                            POTONG
-                          </Text>
+                    <Text style={s.cutText}>
+                      SOBEK DI TEAR BAR PRINTER
+                    </Text>
 
-                          <View style={s.cutDash} />
-                        </View>
-                      )}
-                    </View>
-                  ))}
+                    <View style={s.cutDash} />
+                  </View>
                 </View>
               </View>
             </View>
           </ScrollView>
 
-          {/* PRINT BUTTON */}
+          {/* INLINE PROGRESS / COMPLETION / ERROR BANNERS */}
+          {isMidway && (
+            <View style={s.progressBanner}>
+              <View style={s.progressHeaderRow}>
+                <CheckCircle2
+                  size={16}
+                  color={UI.primary}
+                />
+                <Text style={s.progressTitle}>
+                  Label {printedCount} / {count} selesai
+                  dicetak ✓
+                </Text>
+              </View>
+
+              <View style={s.progressTrack}>
+                <View
+                  style={[
+                    s.progressFill,
+                    { width: `${progressPercent}%` },
+                  ]}
+                />
+              </View>
+
+              <Text style={s.progressHelper}>
+                Sobek label di printer thermal, lalu tekan
+                tombol di bawah untuk mencetak label
+                berikutnya.
+              </Text>
+            </View>
+          )}
+
+          {isCompleted && (
+            <View style={s.completeBanner}>
+              <View style={s.progressHeaderRow}>
+                <CheckCircle2
+                  size={18}
+                  color={UI.green}
+                />
+                <Text style={s.completeTitle}>
+                  Semua {count} Label Selesai Dicetak ✓
+                </Text>
+              </View>
+
+              <View style={s.progressTrackComplete}>
+                <View style={s.progressFillComplete} />
+              </View>
+
+              <Text style={s.completeHelper}>
+                Seluruh label sudah dicetak dan dicatat ke
+                riwayat cetak.
+              </Text>
+            </View>
+          )}
+
+          {reprintedLabel !== null && !isPrintingLabel && (
+            <View style={s.reprintNotice}>
+              <Check size={14} color={UI.green} />
+              <Text style={s.reprintNoticeText}>
+                Label {reprintedLabel} berhasil dicetak ulang ✓
+              </Text>
+            </View>
+          )}
+
+          {printError ? (
+            <View style={s.labelErrorBox}>
+              <AlertCircle size={15} color={UI.red} />
+              <Text style={s.labelErrorText}>
+                {printError}
+              </Text>
+            </View>
+          ) : null}
+
+          {/* STEP-BY-STEP FOOTER ACTIONS */}
           <View style={s.modalFooter}>
-            <Button
-              title={`Cetak ${paperWidth} MM · ${count} Label`}
-              onPress={() =>
-                onConfirm(count, paperWidth)
-              }
-            />
+            {!isSessionStarted ? (
+              <Pressable
+                onPress={onPrintNext}
+                disabled={isPrintingLabel}
+                style={({ pressed }) => [
+                  s.labelPrimaryBtn,
+                  isPrintingLabel && s.controlDisabled,
+                  pressed && s.btnPressed,
+                ]}
+              >
+                {isPrintingLabel ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={UI.white}
+                  />
+                ) : (
+                  <Printer size={17} color={UI.white} />
+                )}
+                <Text style={s.labelPrimaryBtnText}>
+                  {isPrintingLabel
+                    ? count === 1
+                      ? "Mencetak Label..."
+                      : `Mencetak Label ${printingLabelNumber ?? 1} / ${count}...`
+                    : primaryInitialLabel}
+                </Text>
+              </Pressable>
+            ) : isMidway ? (
+              <View style={s.footerActionStack}>
+                <Pressable
+                  onPress={onPrintNext}
+                  disabled={isPrintingLabel}
+                  style={({ pressed }) => [
+                    s.labelPrimaryBtn,
+                    isPrintingLabel && s.controlDisabled,
+                    pressed && s.btnPressed,
+                  ]}
+                >
+                  {isPrintingLabel && !isReprintingLabel ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={UI.white}
+                    />
+                  ) : (
+                    <Printer size={17} color={UI.white} />
+                  )}
+                  <Text style={s.labelPrimaryBtnText}>
+                    {isPrintingLabel && !isReprintingLabel
+                      ? `Mencetak Label ${printingLabelNumber ?? printedCount + 1} / ${count}...`
+                      : primaryNextLabel}
+                  </Text>
+                </Pressable>
+
+                <View style={s.footerSecondaryRow}>
+                  <Pressable
+                    onPress={() =>
+                      onReprintLabel(printedCount)
+                    }
+                    disabled={isPrintingLabel}
+                    style={({ pressed }) => [
+                      s.labelSecondaryBtn,
+                      { flex: 1 },
+                      isPrintingLabel && s.controlDisabled,
+                      pressed && s.btnPressed,
+                    ]}
+                  >
+                    {isPrintingLabel && isReprintingLabel ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={UI.primary}
+                      />
+                    ) : (
+                      <RefreshCw
+                        size={14}
+                        color={UI.primary}
+                      />
+                    )}
+                    <Text style={s.labelSecondaryBtnText}>
+                      {isPrintingLabel && isReprintingLabel
+                        ? `Mencetak Ulang ${printedCount}...`
+                        : `Cetak Ulang Label ${printedCount}`}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={onClose}
+                    disabled={isPrintingLabel}
+                    style={({ pressed }) => [
+                      s.labelGhostBtn,
+                      isPrintingLabel && s.controlDisabled,
+                      pressed && s.btnPressed,
+                    ]}
+                  >
+                    <Text style={s.labelGhostBtnText}>
+                      Selesai
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={s.footerActionStack}>
+                <Pressable
+                  onPress={onClose}
+                  disabled={isPrintingLabel}
+                  style={({ pressed }) => [
+                    s.labelCompleteBtn,
+                    isPrintingLabel && s.controlDisabled,
+                    pressed && s.btnPressed,
+                  ]}
+                >
+                  <Check size={17} color={UI.white} />
+                  <Text style={s.labelPrimaryBtnText}>
+                    Tutup
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => onReprintLabel(count)}
+                  disabled={isPrintingLabel}
+                  style={({ pressed }) => [
+                    s.labelSecondaryBtn,
+                    isPrintingLabel && s.controlDisabled,
+                    pressed && s.btnPressed,
+                  ]}
+                >
+                  {isPrintingLabel && isReprintingLabel ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={UI.primary}
+                    />
+                  ) : (
+                    <RefreshCw
+                      size={14}
+                      color={UI.primary}
+                    />
+                  )}
+                  <Text style={s.labelSecondaryBtnText}>
+                    {isPrintingLabel && isReprintingLabel
+                      ? `Mencetak Ulang Label ${count}...`
+                      : `Cetak Ulang Label ${count}`}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         </View>
       </View>
@@ -709,6 +1024,79 @@ export default function OrderDetail() {
   const [waModalVisible, setWaModalVisible] =
     useState(false);
 
+  const [printerModalVisible, setPrinterModalVisible] =
+    useState(false);
+
+  const [printedCount, setPrintedCount] = useState(0);
+  const [isPrintingLabel, setIsPrintingLabel] =
+    useState(false);
+  const [printingLabelNumber, setPrintingLabelNumber] =
+    useState<number | null>(null);
+  const [isReprintingLabel, setIsReprintingLabel] =
+    useState(false);
+  const [reprintedLabel, setReprintedLabel] = useState<
+    number | null
+  >(null);
+  const [labelPrintError, setLabelPrintError] = useState<
+    string | null
+  >(null);
+
+  const {
+    connectedPrinter,
+    savedPrinter,
+    isNativeSupported,
+    errorMessage: printerErrorMessage,
+    printReceipt,
+  } = useThermalPrinter();
+
+  const isMountedRef = useRef(true);
+  const isPrintingLabelRef = useRef(false);
+  const printedCountRef = useRef(0);
+  const hasLoggedLabelSessionRef = useRef(false);
+  const returnToLabelModalRef = useRef(false);
+  const pendingLabelResumeRef = useRef<
+    (() => void) | null
+  >(null);
+  const modalTransitionTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const reprintFeedbackTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const printSingleLabelRef = useRef<
+    (
+      labelIndex: number,
+      isReprint: boolean,
+      fromResume?: boolean,
+    ) => Promise<void>
+  >(async () => {});
+
+  const clearModalTransitionTimer = useCallback(() => {
+    if (modalTransitionTimerRef.current !== null) {
+      clearTimeout(modalTransitionTimerRef.current);
+      modalTransitionTimerRef.current = null;
+    }
+  }, []);
+
+  const clearReprintFeedbackTimer = useCallback(() => {
+    if (reprintFeedbackTimerRef.current !== null) {
+      clearTimeout(reprintFeedbackTimerRef.current);
+      reprintFeedbackTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      isPrintingLabelRef.current = false;
+      pendingLabelResumeRef.current = null;
+      returnToLabelModalRef.current = false;
+      clearModalTransitionTimer();
+      clearReprintFeedbackTimer();
+    };
+  }, [clearModalTransitionTimer, clearReprintFeedbackTimer]);
+
   // ===================================================
   // AUTO DETECT PAPER WIDTH
   // ===================================================
@@ -735,25 +1123,35 @@ export default function OrderDetail() {
 
   const load = useCallback(async () => {
     if (!id) {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
       return;
     }
 
     try {
-      setLoading(true);
+      if (isMountedRef.current) {
+        setLoading(true);
+      }
 
       const data = await getOrderById(
         Number(id),
       );
 
-      setOrder(data);
+      if (isMountedRef.current) {
+        setOrder(data);
+      }
     } catch (err: any) {
-      Alert.alert(
-        "Gagal memuat pesanan",
-        err?.message || "Terjadi kesalahan.",
-      );
+      if (isMountedRef.current) {
+        Alert.alert(
+          "Gagal memuat pesanan",
+          err?.message || "Terjadi kesalahan.",
+        );
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [id]);
 
@@ -764,79 +1162,394 @@ export default function OrderDetail() {
   );
 
   // ===================================================
+  // SIBLING PRINTER MODAL HANDOFF (NO NESTED MODAL)
+  // ===================================================
+
+  const openPrinterSelectorFromLabel = useCallback(
+    (resumePrint?: (() => void) | null) => {
+      if (!isMountedRef.current) return;
+      clearModalTransitionTimer();
+      pendingLabelResumeRef.current = resumePrint ?? null;
+      returnToLabelModalRef.current = true;
+      setLabelModalVisible(false);
+
+      const delayMs = Platform.OS === "ios" ? 250 : 0;
+      if (delayMs > 0) {
+        modalTransitionTimerRef.current = setTimeout(() => {
+          modalTransitionTimerRef.current = null;
+          if (isMountedRef.current) {
+            setPrinterModalVisible(true);
+          }
+        }, delayMs);
+      } else {
+        setPrinterModalVisible(true);
+      }
+    },
+    [clearModalTransitionTimer],
+  );
+
+  const handleOpenMainPrinterModal = useCallback(() => {
+    clearModalTransitionTimer();
+    pendingLabelResumeRef.current = null;
+    returnToLabelModalRef.current = false;
+    setPrinterModalVisible(true);
+  }, [clearModalTransitionTimer]);
+
+  const handleClosePrinterModal = useCallback(() => {
+    clearModalTransitionTimer();
+    pendingLabelResumeRef.current = null;
+    const shouldReopenLabel = returnToLabelModalRef.current;
+    returnToLabelModalRef.current = false;
+    setPrinterModalVisible(false);
+
+    if (!shouldReopenLabel) return;
+
+    const delayMs = Platform.OS === "ios" ? 250 : 0;
+    if (delayMs > 0) {
+      modalTransitionTimerRef.current = setTimeout(() => {
+        modalTransitionTimerRef.current = null;
+        if (isMountedRef.current) {
+          setLabelModalVisible(true);
+        }
+      }, delayMs);
+    } else {
+      setLabelModalVisible(true);
+    }
+  }, [clearModalTransitionTimer]);
+
+  const handlePrinterConnected = useCallback(() => {
+    clearModalTransitionTimer();
+    const resume = pendingLabelResumeRef.current;
+    pendingLabelResumeRef.current = null;
+    const shouldReopenLabel = returnToLabelModalRef.current;
+    returnToLabelModalRef.current = false;
+    setPrinterModalVisible(false);
+
+    const reopenAndResume = () => {
+      if (!isMountedRef.current) return;
+      if (shouldReopenLabel) {
+        setLabelModalVisible(true);
+      }
+      resume?.();
+    };
+
+    const delayMs = Platform.OS === "ios" ? 250 : 0;
+    if (delayMs > 0) {
+      modalTransitionTimerRef.current = setTimeout(() => {
+        modalTransitionTimerRef.current = null;
+        reopenAndResume();
+      }, delayMs);
+    } else {
+      reopenAndResume();
+    }
+  }, [clearModalTransitionTimer]);
+
+  // ===================================================
   // PRINT RECEIPT
   // ===================================================
 
   const handlePrintReceipt = async () => {
     if (!order) return;
-
-    try {
-      await PrintService.printReceipt(order);
-
-      await load();
-
-      Alert.alert(
-        "Berhasil",
-        "Struk berhasil dicetak.",
-      );
-    } catch (err: any) {
-      Alert.alert(
-        "Gagal mencetak struk",
-        err?.message || "Printer tidak siap.",
-      );
-    }
+    await PrintService.printReceipt(order);
   };
 
   // ===================================================
-  // PRINT LABEL
+  // PRINT LABEL (SILENT 1-BY-1 THERMAL)
   // ===================================================
 
-  const handlePrintLabel = async (
-    countPerSheet?: number,
-    selectedPaperWidth?: ThermalPaperWidth,
-  ) => {
-    if (!order) return;
+  const getResolvedLabelCount = useCallback((): number => {
+    const parsed = Number(labelsPerSheet);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      return 1;
+    }
+    return Math.min(MAX_LABEL_COUNT, Math.floor(parsed));
+  }, [labelsPerSheet]);
 
-    const perSheet = Math.min(
-      3,
-      Math.max(
-        2,
-        Number(countPerSheet ?? labelsPerSheet) || 3,
-      ),
+  const triggerReprintFeedback = useCallback(
+    (labelIndex: number) => {
+      clearReprintFeedbackTimer();
+      if (!isMountedRef.current) return;
+      setReprintedLabel(labelIndex);
+      reprintFeedbackTimerRef.current = setTimeout(() => {
+        reprintFeedbackTimerRef.current = null;
+        if (isMountedRef.current) {
+          setReprintedLabel(null);
+        }
+      }, 2500);
+    },
+    [clearReprintFeedbackTimer],
+  );
+
+  const handleOpenLabelModal = useCallback(() => {
+    clearReprintFeedbackTimer();
+    clearModalTransitionTimer();
+    pendingLabelResumeRef.current = null;
+    returnToLabelModalRef.current = false;
+    hasLoggedLabelSessionRef.current = false;
+    isPrintingLabelRef.current = false;
+    printedCountRef.current = 0;
+    setPrintedCount(0);
+    setIsPrintingLabel(false);
+    setPrintingLabelNumber(null);
+    setIsReprintingLabel(false);
+    setReprintedLabel(null);
+    setLabelPrintError(null);
+    if (!labelsPerSheet.trim() || Number(labelsPerSheet) < 1) {
+      setLabelsPerSheet("3");
+    }
+    setLabelModalVisible(true);
+  }, [
+    clearModalTransitionTimer,
+    clearReprintFeedbackTimer,
+    labelsPerSheet,
+  ]);
+
+  const handleChangeLabelsPerSheet = useCallback(
+    (val: string) => {
+      if (printedCountRef.current > 0) return;
+      setLabelsPerSheet(val);
+      printedCountRef.current = 0;
+      setPrintedCount(0);
+      setLabelPrintError(null);
+    },
+    [],
+  );
+
+  const handleCloseLabelModal = useCallback(async () => {
+    if (isPrintingLabelRef.current || isPrintingLabel) return;
+    clearReprintFeedbackTimer();
+    clearModalTransitionTimer();
+    pendingLabelResumeRef.current = null;
+    returnToLabelModalRef.current = false;
+
+    const countToLog = printedCountRef.current;
+    const shouldLogPartial =
+      Boolean(order?.id) &&
+      countToLog > 0 &&
+      !hasLoggedLabelSessionRef.current;
+
+    if (shouldLogPartial) {
+      hasLoggedLabelSessionRef.current = true;
+    }
+
+    printedCountRef.current = 0;
+    setPrintedCount(0);
+    setReprintedLabel(null);
+    setLabelPrintError(null);
+    setLabelModalVisible(false);
+
+    if (shouldLogPartial && order?.id) {
+      await PrintService.recordLabelPrintLog(
+        order.id,
+        countToLog,
+      );
+      if (isMountedRef.current) {
+        await load();
+      }
+    }
+  }, [
+    clearModalTransitionTimer,
+    clearReprintFeedbackTimer,
+    isPrintingLabel,
+    load,
+    order?.id,
+  ]);
+
+  const printSingleThermalLabel = useCallback(
+    async (
+      labelIndex: number,
+      isReprint: boolean,
+      fromResume = false,
+    ) => {
+      if (!order || isPrintingLabelRef.current) return;
+
+      const totalLabels = getResolvedLabelCount();
+      const targetIndex = Math.min(
+        totalLabels,
+        Math.max(1, labelIndex),
+      );
+
+      // Fallback Expo Go / Web: cetak lewat expo-print (sudah mencatat print_logs sendiri)
+      if (!isNativeSupported) {
+        isPrintingLabelRef.current = true;
+        setIsPrintingLabel(true);
+        setPrintingLabelNumber(targetIndex);
+        setIsReprintingLabel(isReprint);
+        setLabelPrintError(null);
+        clearReprintFeedbackTimer();
+        setReprintedLabel(null);
+
+        try {
+          await PrintService.printLabel(order, totalLabels, {
+            labelsPerSheet: totalLabels,
+            paperWidth,
+            paperWidthMm: paperWidth,
+            autoPaperSize: true,
+            showLogo: true,
+            layout: "thermal-sheet",
+          });
+
+          if (!isMountedRef.current) return;
+
+          // PrintService.printLabel sudah mencatat print_logs -> jangan log dua kali
+          hasLoggedLabelSessionRef.current = true;
+          printedCountRef.current = totalLabels;
+          setPrintedCount(totalLabels);
+
+          if (isReprint) {
+            triggerReprintFeedback(targetIndex);
+          }
+
+          await load();
+        } catch (err: any) {
+          if (isMountedRef.current) {
+            setLabelPrintError(
+              err?.message || "Printer tidak siap.",
+            );
+          }
+        } finally {
+          isPrintingLabelRef.current = false;
+          if (isMountedRef.current) {
+            setIsPrintingLabel(false);
+            setPrintingLabelNumber(null);
+            setIsReprintingLabel(false);
+          }
+        }
+        return;
+      }
+
+      // Native BLE: jika belum ada printer terhubung/tersimpan, buka modal pilih printer lalu lanjut otomatis
+      if (!fromResume && !connectedPrinter && !savedPrinter) {
+        openPrinterSelectorFromLabel(() => {
+          void printSingleLabelRef.current(
+            targetIndex,
+            isReprint,
+            true,
+          );
+        });
+        return;
+      }
+
+      isPrintingLabelRef.current = true;
+      setIsPrintingLabel(true);
+      setPrintingLabelNumber(targetIndex);
+      setIsReprintingLabel(isReprint);
+      setLabelPrintError(null);
+      clearReprintFeedbackTimer();
+      setReprintedLabel(null);
+
+      try {
+        const payload =
+          await PrintService.buildThermalLabelPayload(
+            order,
+            targetIndex,
+            totalLabels,
+            paperWidth,
+          );
+
+        if (!isMountedRef.current) return;
+
+        const formatted = formatSingleThermalLabel(payload);
+        const ok = await printReceipt(formatted, {
+          printerOptions: { cut: true, beep: false },
+        });
+
+        if (!isMountedRef.current) return;
+
+        if (!ok) {
+          if (!fromResume) {
+            isPrintingLabelRef.current = false;
+            setIsPrintingLabel(false);
+            setPrintingLabelNumber(null);
+            setIsReprintingLabel(false);
+            openPrinterSelectorFromLabel(() => {
+              void printSingleLabelRef.current(
+                targetIndex,
+                isReprint,
+                true,
+              );
+            });
+            return;
+          }
+
+          setLabelPrintError(
+            printerErrorMessage ||
+              "Gagal mencetak label ke printer Bluetooth. Pastikan printer menyala dan kertas terpasang.",
+          );
+          return;
+        }
+
+        // Berhasil dicetak secara silent tanpa Alert.alert!
+        if (isReprint) {
+          triggerReprintFeedback(targetIndex);
+        } else {
+          printedCountRef.current = targetIndex;
+          setPrintedCount(targetIndex);
+
+          if (
+            targetIndex >= totalLabels &&
+            !hasLoggedLabelSessionRef.current
+          ) {
+            hasLoggedLabelSessionRef.current = true;
+            await PrintService.recordLabelPrintLog(
+              order.id,
+              totalLabels,
+            );
+            if (isMountedRef.current) {
+              await load();
+            }
+          }
+        }
+      } catch (err: any) {
+        if (isMountedRef.current) {
+          setLabelPrintError(
+            err?.message || "Gagal mencetak label.",
+          );
+        }
+      } finally {
+        isPrintingLabelRef.current = false;
+        if (isMountedRef.current) {
+          setIsPrintingLabel(false);
+          setPrintingLabelNumber(null);
+          setIsReprintingLabel(false);
+        }
+      }
+    },
+    [
+      clearReprintFeedbackTimer,
+      connectedPrinter,
+      getResolvedLabelCount,
+      isNativeSupported,
+      load,
+      openPrinterSelectorFromLabel,
+      order,
+      paperWidth,
+      printReceipt,
+      printerErrorMessage,
+      savedPrinter,
+      triggerReprintFeedback,
+    ],
+  );
+
+  useEffect(() => {
+    printSingleLabelRef.current = printSingleThermalLabel;
+  }, [printSingleThermalLabel]);
+
+  const handlePrintNextLabel = useCallback(() => {
+    const totalLabels = getResolvedLabelCount();
+    const nextIndex = Math.min(
+      totalLabels,
+      printedCountRef.current + 1,
     );
+    void printSingleThermalLabel(nextIndex, false, false);
+  }, [getResolvedLabelCount, printSingleThermalLabel]);
 
-    const widthMm: ThermalPaperWidth =
-      selectedPaperWidth ?? paperWidth;
-
-    try {
-      await (PrintService.printLabel as any)(
-        order,
-        perSheet,
-        {
-          labelsPerSheet: perSheet,
-          paperWidth: widthMm,
-          paperWidthMm: widthMm,
-          autoPaperSize: true,
-          showLogo: true,
-          layout: "thermal-sheet",
-        },
-      );
-
-      setLabelModalVisible(false);
-
-      await load();
-
-      Alert.alert(
-        "Berhasil",
-        `1 kertas (${widthMm}mm) berisi ${perSheet} label berhasil dicetak.`,
-      );
-    } catch (err: any) {
-      Alert.alert(
-        "Gagal mencetak label",
-        err?.message || "Printer tidak siap.",
-      );
-    }
-  };
+  const handleReprintLabel = useCallback(
+    (labelIndex: number) => {
+      void printSingleThermalLabel(labelIndex, true, false);
+    },
+    [printSingleThermalLabel],
+  );
 
   // ===================================================
   // PRINT MEMBER CARD
@@ -1038,7 +1751,7 @@ Terima kasih! 🙏
   // LOADING
   // ===================================================
 
-  if (loading) {
+  if (loading && !order) {
     return (
       <Page
         title="Detail Pesanan"
@@ -1204,38 +1917,41 @@ Terima kasih! 🙏
       {/* MAIN ACTIONS */}
       {/* ============================================= */}
 
-      <Text style={s.sectionHeader}>
-        AKSI PESANAN
-      </Text>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginBottom: 8,
+        }}
+      >
+        <Text style={[s.sectionHeader, { marginBottom: 0 }]}>
+          AKSI PESANAN
+        </Text>
+        <PrinterStatusBadge
+          onPress={handleOpenMainPrinterModal}
+        />
+      </View>
 
       <View style={s.actionGrid}>
-        <Pressable
-          onPress={handlePrintReceipt}
-          style={s.actionCard}
-        >
-          <View
-            style={[
-              s.actionIcon,
-              {
-                backgroundColor: UI.primaryLight,
-              },
-            ]}
-          >
-            <Printer
-              size={20}
-              color={UI.primary}
-            />
-          </View>
-
-          <Text style={s.actionTitle}>
-            Cetak Struk
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() =>
-            setLabelModalVisible(true)
+        <PrintButton
+          variant="card"
+          label="Cetak Struk"
+          showStatusBadge={false}
+          buildReceipt={() =>
+            PrintService.buildThermalReceiptPayload(order)
           }
+          onFallbackHtmlPrint={handlePrintReceipt}
+          onPrintSuccess={async (source) => {
+            if (source === "thermal") {
+              await PrintService.recordReceiptPrintLog(order.id);
+            }
+            await load();
+          }}
+        />
+
+        <Pressable
+          onPress={handleOpenLabelModal}
           style={s.actionCard}
         >
           <View
@@ -1586,15 +2302,22 @@ Terima kasih! 🙏
       <PrintLabelModal
         visible={labelModalVisible}
         labelsPerSheet={labelsPerSheet}
-        onChangeLabelsPerSheet={
-          setLabelsPerSheet
-        }
+        onChangeLabelsPerSheet={handleChangeLabelsPerSheet}
         paperWidth={paperWidth}
         onChangePaperWidth={setPaperWidth}
-        onClose={() =>
-          setLabelModalVisible(false)
+        onClose={() => void handleCloseLabelModal()}
+        onPrintNext={handlePrintNextLabel}
+        onReprintLabel={handleReprintLabel}
+        onOpenPrinterSelector={() =>
+          openPrinterSelectorFromLabel(null)
         }
-        onConfirm={handlePrintLabel}
+        printedCount={printedCount}
+        isPrintingLabel={isPrintingLabel}
+        printingLabelNumber={printingLabelNumber}
+        isReprintingLabel={isReprintingLabel}
+        reprintedLabel={reprintedLabel}
+        printError={labelPrintError}
+        isNativeSupported={isNativeSupported}
         order={order}
         isPaid={isPaid}
       />
@@ -1697,6 +2420,11 @@ Terima kasih! 🙏
           </View>
         </View>
       </Modal>
+      <PrinterSelectorModal
+        visible={printerModalVisible}
+        onClose={handleClosePrinterModal}
+        onConnected={handlePrinterConnected}
+      />
     </Page>
   );
 }
@@ -2401,5 +3129,244 @@ const s = StyleSheet.create({
   modalFooter: {
     marginTop: 12,
     paddingTop: 8,
+  },
+
+  modalPrinterBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 14,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: UI.border,
+  },
+
+  changePrinterBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: UI.primaryLight,
+  },
+
+  changePrinterText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: UI.primary,
+  },
+
+  presetChipBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 6,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: UI.border,
+    backgroundColor: UI.background,
+    alignItems: "center",
+  },
+
+  controlDisabled: {
+    opacity: 0.5,
+  },
+
+  btnPressed: {
+    opacity: 0.85,
+  },
+
+  progressBanner: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: UI.primaryLight,
+    borderWidth: 1,
+    borderColor: "#C7D7FE",
+    gap: 7,
+  },
+
+  progressHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+
+  progressTitle: {
+    fontSize: 12,
+    fontWeight: "900",
+    color: UI.primary,
+    flex: 1,
+  },
+
+  progressTrack: {
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: "#DBEAFE",
+    overflow: "hidden",
+  },
+
+  progressFill: {
+    height: "100%",
+    borderRadius: 999,
+    backgroundColor: UI.primary,
+  },
+
+  progressHelper: {
+    fontSize: 11,
+    color: "#1E3A8A",
+    lineHeight: 15,
+    fontWeight: "600",
+  },
+
+  completeBanner: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: UI.greenLight,
+    borderWidth: 1,
+    borderColor: "#86EFAC",
+    gap: 7,
+  },
+
+  completeTitle: {
+    fontSize: 13,
+    fontWeight: "900",
+    color: UI.green,
+    flex: 1,
+  },
+
+  progressTrackComplete: {
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: "#BBF7D0",
+    overflow: "hidden",
+  },
+
+  progressFillComplete: {
+    width: "100%",
+    height: "100%",
+    borderRadius: 999,
+    backgroundColor: UI.green,
+  },
+
+  completeHelper: {
+    fontSize: 11,
+    color: "#166534",
+    lineHeight: 15,
+    fontWeight: "600",
+  },
+
+  reprintNotice: {
+    marginTop: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: UI.greenLight,
+  },
+
+  reprintNoticeText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: UI.green,
+  },
+
+  labelErrorBox: {
+    marginTop: 8,
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 7,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: UI.redLight,
+  },
+
+  labelErrorText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "700",
+    color: UI.red,
+    lineHeight: 15,
+  },
+
+  footerActionStack: {
+    gap: 8,
+  },
+
+  footerSecondaryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+
+  labelPrimaryBtn: {
+    backgroundColor: UI.primary,
+    borderRadius: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minHeight: 48,
+  },
+
+  labelCompleteBtn: {
+    backgroundColor: UI.green,
+    borderRadius: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minHeight: 48,
+  },
+
+  labelPrimaryBtnText: {
+    color: UI.white,
+    fontSize: 13,
+    fontWeight: "900",
+    letterSpacing: 0.2,
+  },
+
+  labelSecondaryBtn: {
+    backgroundColor: UI.primaryLight,
+    borderWidth: 1,
+    borderColor: "#C7D7FE",
+    borderRadius: 9,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    minHeight: 40,
+  },
+
+  labelSecondaryBtnText: {
+    color: UI.primary,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+
+  labelGhostBtn: {
+    backgroundColor: UI.background,
+    borderWidth: 1,
+    borderColor: UI.border,
+    borderRadius: 9,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 40,
+  },
+
+  labelGhostBtnText: {
+    color: UI.text,
+    fontSize: 12,
+    fontWeight: "800",
   },
 });

@@ -7,7 +7,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import {
   Database,
   FileSpreadsheet,
@@ -15,8 +15,10 @@ import {
   Store,
   Phone,
   CalendarDays,
+  ChevronRight,
   Download,
   CheckCircle2,
+  Printer,
   Table2,
   MapPin,
 } from "lucide-react-native";
@@ -36,7 +38,10 @@ import {
   getExportRange,
 } from "../../database/export-excel";
 
-import { Button, C, Page } from "../../components/ui";
+import { PrinterStatusBadge } from "@/components/printer/PrintButton";
+import { useThermalPrinter } from "@/hooks/useThermalPrinter";
+
+import { Page } from "../../components/ui";
 
 // ==========================================
 // CONSTANTS
@@ -195,6 +200,7 @@ function AddressInput({
 // ==========================================
 
 export default function Settings() {
+  const { connectedPrinter, savedPrinter } = useThermalPrinter();
   const [info, setInfo] = useState<any>(null);
 
   // BUSINESS INFORMATION
@@ -388,6 +394,50 @@ export default function Settings() {
           <Text style={styles.primaryButtonText}>
             {saving ? "Menyimpan..." : "Simpan pengaturan"}
           </Text>
+        </Pressable>
+      </View>
+
+      {/* ================================== */}
+      {/* PRINTER THERMAL 58MM */}
+      {/* ================================== */}
+
+      <View style={styles.card}>
+        <SectionHeader
+          icon={<Printer size={19} color={UI.primary} />}
+          title="Printer Thermal 58mm"
+          description="Atur koneksi printer Bluetooth untuk cetak struk otomatis"
+        />
+
+        <View style={styles.divider} />
+
+        <View style={styles.printerStatusBox}>
+          <PrinterStatusBadge
+            onPress={() => router.push("/printer" as never)}
+          />
+
+          <Text style={styles.printerDetailText}>
+            {connectedPrinter
+              ? `Printer aktif: ${connectedPrinter.device_name} (${connectedPrinter.inner_mac_address})`
+              : savedPrinter
+                ? `Printer tersimpan: ${savedPrinter.device_name} (${savedPrinter.inner_mac_address})`
+                : "Belum ada printer terhubung. Hubungkan printer thermal 58mm untuk mencetak struk langsung."}
+          </Text>
+        </View>
+
+        <Pressable
+          onPress={() => router.push("/printer" as never)}
+          style={({ pressed }) => [
+            styles.primaryButton,
+            pressed && { opacity: 0.85 },
+          ]}
+        >
+          <Printer size={17} color={UI.white} />
+
+          <Text style={styles.primaryButtonText}>
+            Kelola Printer Bluetooth
+          </Text>
+
+          <ChevronRight size={17} color={UI.white} />
         </Pressable>
       </View>
 
@@ -769,6 +819,23 @@ const styles = {
   },
 
   // PRIMARY BUTTON
+
+  printerStatusBox: {
+    backgroundColor: UI.soft,
+    borderWidth: 1,
+    borderColor: UI.border,
+    borderRadius: 4,
+    padding: 12,
+    marginBottom: 13,
+    gap: 8,
+    alignItems: "flex-start" as const,
+  },
+
+  printerDetailText: {
+    fontSize: 11,
+    color: UI.secondary,
+    lineHeight: 16,
+  },
 
   primaryButton: {
     minHeight: 45,

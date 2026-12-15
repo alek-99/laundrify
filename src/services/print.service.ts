@@ -6,6 +6,12 @@ import type {
   MemberUsage,
   OrderWithDetails,
 } from "../types/database";
+import {
+  formatOrderToLabelPayload,
+  formatOrderToReceiptPayload,
+  type ReceiptPayload,
+  type ThermalLabelPayload,
+} from "../utils/receiptFormatter";
 
 function escapeHTML(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
@@ -209,6 +215,41 @@ export class PrintService {
     `;
   }
 
+  /**
+   * Menyusun payload struk thermal 58mm dari OrderWithDetails + settings outlet.
+   */
+  static async buildThermalReceiptPayload(
+    order: OrderWithDetails,
+  ): Promise<ReceiptPayload> {
+    const settings = await getAllSettings();
+    const settingsMap: Record<string, string> = {};
+    settings.forEach((s) => {
+      if (s.value != null) {
+        settingsMap[s.key] = s.value;
+      }
+    });
+    return formatOrderToReceiptPayload(order, settingsMap);
+  }
+
+  /**
+   * Mencatat log cetak struk ke tabel print_logs setelah cetak thermal Bluetooth berhasil.
+   */
+  static async recordReceiptPrintLog(
+    orderId: number,
+    copies = 1,
+  ): Promise<void> {
+    try {
+      const db = await getDatabase();
+      await db.runAsync(
+        `INSERT INTO print_logs (print_type, order_id, copies) VALUES ('receipt', ?, ?)`,
+        orderId,
+        copies,
+      );
+    } catch (e) {
+      console.warn("Gagal mencatat print_logs receipt:", e);
+    }
+  }
+
   static async printReceipt(
     order: OrderWithDetails,
     options?: { copies?: number },
@@ -238,8 +279,52 @@ export class PrintService {
   }
 
   // ====================================================================
-  // 2. LABEL (2 ATAU 3 LABEL DALAM 1 KERTAS THERMAL 58MM / 88MM + LOGO)
+  // 2. LABEL (THERMAL ESC/POS 1-PER-1 & FALLBACK HTML 58MM / 88MM)
   // ====================================================================
+
+  /**
+   * Menyusun payload 1 label thermal (58mm / 88mm) dari OrderWithDetails + settings outlet.
+   */
+  static async buildThermalLabelPayload(
+    order: OrderWithDetails,
+    labelIndex: number,
+    totalLabels: number,
+    paperWidth: ThermalPaperWidth = 58,
+  ): Promise<ThermalLabelPayload> {
+    const settings = await getAllSettings();
+    const settingsMap: Record<string, string> = {};
+    settings.forEach((s) => {
+      if (s.value != null) {
+        settingsMap[s.key] = s.value;
+      }
+    });
+    return formatOrderToLabelPayload(
+      order,
+      labelIndex,
+      totalLabels,
+      settingsMap,
+      paperWidth,
+    );
+  }
+
+  /**
+   * Mencatat log cetak label ke tabel print_logs setelah cetak thermal Bluetooth berhasil.
+   */
+  static async recordLabelPrintLog(
+    orderId: number,
+    copies = 1,
+  ): Promise<void> {
+    try {
+      const db = await getDatabase();
+      await db.runAsync(
+        `INSERT INTO print_logs (print_type, order_id, copies) VALUES ('label', ?, ?)`,
+        orderId,
+        copies,
+      );
+    } catch (e) {
+      console.warn("Gagal mencatat print_logs label:", e);
+    }
+  }
 
   static generateLabelHTML(
     order: OrderWithDetails,

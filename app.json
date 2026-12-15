@@ -8,7 +8,8 @@
     "scheme": "laundrify",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "bundleIdentifier": "com.jordi14.laundrify"
     },
     "android": {
       "adaptiveIcon": {
@@ -36,7 +37,8 @@
       ],
       "expo-sqlite",
       "expo-sharing",
-      "expo-web-browser"
+      "expo-web-browser",
+      "./plugins/withBluetoothThermalPrinter"
     ],
     "experiments": {
       "typedRoutes": true,

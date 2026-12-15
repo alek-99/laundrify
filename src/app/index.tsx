@@ -5,8 +5,10 @@ import {
   ChevronRight,
   Clock3,
   FileText,
+  HelpCircle,
   Home,
   Plus,
+  Printer,
   ReceiptText,
   RefreshCw,
   Settings,
@@ -15,7 +17,6 @@ import {
   TrendingUp,
   Users,
   Wallet,
-  HelpCircle,
 } from "lucide-react-native";
 import { useCallback, useState } from "react";
 import {
@@ -31,6 +32,7 @@ import {
   View,
 } from "react-native";
 
+import { useThermalPrinter } from "@/hooks/useThermalPrinter";
 import {
   getDashboardData,
   type DashboardData,
@@ -101,6 +103,13 @@ const menus = [
     icon: FileText,
     color: "#3998A7",
     background: "#EAF7F9",
+  },
+  {
+    title: "Printer",
+    description: "Printer thermal 58mm",
+    icon: Printer,
+    color: "#16A36A",
+    background: "#EAF8F0",
   },
   {
     title: "Panduan",
@@ -211,9 +220,13 @@ function StatCard({
 function MenuCard({
   menu,
   onPress,
+  statusDotColor,
+  descriptionOverride,
 }: {
   menu: (typeof menus)[number];
   onPress: () => void;
+  statusDotColor?: string;
+  descriptionOverride?: string;
 }) {
   const Icon = menu.icon;
 
@@ -247,9 +260,19 @@ function MenuCard({
 
       <View>
         <Text style={styles.menuTitle}>{menu.title}</Text>
-        <Text style={styles.menuDescription}>
-          {menu.description}
-        </Text>
+        <View style={styles.menuDescRow}>
+          {statusDotColor ? (
+            <View
+              style={[
+                styles.menuStatusDot,
+                { backgroundColor: statusDotColor },
+              ]}
+            />
+          ) : null}
+          <Text style={styles.menuDescription} numberOfLines={1}>
+            {descriptionOverride ?? menu.description}
+          </Text>
+        </View>
       </View>
     </Pressable>
   );
@@ -257,6 +280,8 @@ function MenuCard({
 
 // DASHBOARD
 export default function Index() {
+  const { connectedPrinter, isConnecting } = useThermalPrinter();
+
   const [dashboard, setDashboard] =
     useState<DashboardData | null>(null);
 
@@ -326,6 +351,7 @@ export default function Index() {
       // Pembayaran: "/payments/create",
       Keuangan: "/finance",
       Laporan: "/reports",
+      Printer: "/printer",
       Pengaturan: "/settings",
       Panduan: "/guide",
       "Semua Pesanan": "/orders",
@@ -546,13 +572,31 @@ export default function Index() {
         <SectionTitle title="Menu utama" />
 
         <View style={styles.menuGrid}>
-          {menus.map((menu) => (
-            <MenuCard
-              key={menu.title}
-              menu={menu}
-              onPress={() => openMenu(menu.title)}
-            />
-          ))}
+          {menus.map((menu) => {
+            const isPrinterMenu = menu.title === "Printer";
+            const printerDotColor = connectedPrinter
+              ? COLORS.green
+              : isConnecting
+                ? COLORS.orange
+                : COLORS.red;
+            const printerSubtitle = connectedPrinter
+              ? connectedPrinter.device_name
+              : isConnecting
+                ? "Menyambungkan..."
+                : "Terputus";
+
+            return (
+              <MenuCard
+                key={menu.title}
+                menu={menu}
+                onPress={() => openMenu(menu.title)}
+                statusDotColor={isPrinterMenu ? printerDotColor : undefined}
+                descriptionOverride={
+                  isPrinterMenu ? printerSubtitle : undefined
+                }
+              />
+            );
+          })}
         </View>
 
         {/* RECENT ORDERS */}
@@ -1141,10 +1185,23 @@ const styles = StyleSheet.create({
     color: COLORS.text,
   },
 
+  menuDescRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: 4,
+  },
+
+  menuStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+
   menuDescription: {
+    flexShrink: 1,
     fontSize: 10,
     color: COLORS.secondary,
-    marginTop: 4,
     fontWeight: "500",
   },
 
