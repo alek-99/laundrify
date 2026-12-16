@@ -2,6 +2,7 @@
 import { FlashList } from "@shopify/flash-list";
 import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   StyleSheet,
@@ -31,6 +32,8 @@ import {
   Page,
   SearchBox,
 } from "../../components/ui";
+
+const PAGE_SIZE = 30;
 
 const COLORS = {
   white: "#FFFFFF",
@@ -133,8 +136,12 @@ export default function Customers() {
   const [q, setQ] = useState("");
   const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const qRef = useRef(q);
+  const rowCountRef = useRef(0);
+  const loadingMoreRef = useRef(false);
   const hasLoadedRef = useRef(false);
   const requestIdRef = useRef(0);
 
@@ -142,52 +149,103 @@ export default function Customers() {
     qRef.current = q;
   }, [q]);
 
+  useEffect(() => {
+    rowCountRef.current = rows.length;
+  }, [rows.length]);
+
   // MEMUAT DATA PELANGGAN
-  const load = useCallback(async (searchValue = qRef.current) => {
-    const requestId = ++requestIdRef.current;
-    setBusy(true);
+  const load = useCallback(
+    async (
+      mode: "initial" | "refresh" | "more" = "initial",
+      searchValue = qRef.current,
+    ) => {
+      if (mode === "more" && loadingMoreRef.current) return;
 
-    try {
-      const [data, n] = await Promise.all([
-        getCustomers({
-          search: searchValue,
-          limit: 100,
-        }),
-        countCustomers(),
-      ]);
+      const requestId = ++requestIdRef.current;
+      const offset = mode === "more" ? rowCountRef.current : 0;
 
-      if (requestId !== requestIdRef.current) return;
-
-      setRows(data);
-      setTotal(n);
-      hasLoadedRef.current = true;
-    } catch (e: any) {
-      if (requestId === requestIdRef.current) {
-        Alert.alert(
-          "Gagal memuat",
-          e?.message || "Tidak dapat mengambil data pelanggan.",
-        );
+      if (mode === "more") {
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+      } else {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+        setBusy(true);
       }
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setBusy(false);
+
+      try {
+        if (mode === "more") {
+          const data = await getCustomers({
+            search: searchValue,
+            limit: PAGE_SIZE + 1,
+            offset,
+          });
+
+          if (requestId !== requestIdRef.current) return;
+
+          const nextHasMore = data.length > PAGE_SIZE;
+          const pageRows = nextHasMore ? data.slice(0, PAGE_SIZE) : data;
+
+          setRows((prev) => {
+            const seen = new Set(prev.map((r) => r.id));
+            const unique = pageRows.filter((r) => !seen.has(r.id));
+            return [...prev, ...unique];
+          });
+          setHasMore(nextHasMore);
+        } else {
+          const [data, n] = await Promise.all([
+            getCustomers({
+              search: searchValue,
+              limit: PAGE_SIZE + 1,
+              offset: 0,
+            }),
+            countCustomers(),
+          ]);
+
+          if (requestId !== requestIdRef.current) return;
+
+          const nextHasMore = data.length > PAGE_SIZE;
+          setRows(nextHasMore ? data.slice(0, PAGE_SIZE) : data);
+          setTotal(n);
+          setHasMore(nextHasMore);
+          hasLoadedRef.current = true;
+        }
+      } catch (e: any) {
+        if (requestId === requestIdRef.current) {
+          Alert.alert(
+            "Gagal memuat",
+            e?.message || "Tidak dapat mengambil data pelanggan.",
+          );
+        }
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setBusy(false);
+          setLoadingMore(false);
+          loadingMoreRef.current = false;
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useFocusEffect(
     useCallback(() => {
-      load(qRef.current);
+      load(hasLoadedRef.current ? "refresh" : "initial", qRef.current);
     }, [load]),
   );
 
   useEffect(() => {
     if (!hasLoadedRef.current) return;
     const timer = setTimeout(() => {
-      load(q);
+      load("refresh", q);
     }, 300);
     return () => clearTimeout(timer);
   }, [q, load]);
+
+  const handleLoadMore = useCallback(() => {
+    if (!hasMore || loadingMore || busy || loadingMoreRef.current) return;
+    load("more");
+  }, [hasMore, loadingMore, busy, load]);
 
   // HAPUS PELANGGAN
   const remove = useCallback(
@@ -206,7 +264,7 @@ export default function Customers() {
             onPress: async () => {
               try {
                 await deleteCustomer(id);
-                await load(qRef.current);
+                await load("refresh", qRef.current);
               } catch (e: any) {
                 Alert.alert(
                   "Gagal",
@@ -316,7 +374,8 @@ export default function Customers() {
 
         <View style={styles.countBadge}>
           <Text style={styles.countText}>
-            {rows.length} Data
+            {rows.length}
+            {hasMore ? "+" : ""} Data
           </Text>
         </View>
       </View>
@@ -328,7 +387,9 @@ export default function Customers() {
         keyExtractor={keyExtractor}
         showsVerticalScrollIndicator={false}
         refreshing={busy}
-        onRefresh={() => load(qRef.current)}
+        onRefresh={() => load("refresh", qRef.current)}
+        onEndReached={handleLoadMore}
+        onEndReachedThreshold={0.4}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
@@ -346,11 +407,20 @@ export default function Customers() {
           />
         }
         ListFooterComponent={
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>
-              Tekan lama pelanggan untuk menghapus data.
-            </Text>
-          </View>
+          loadingMore ? (
+            <View style={styles.loadingMoreFooter}>
+              <ActivityIndicator size="small" color={COLORS.primary} />
+              <Text style={styles.loadingMoreText}>
+                Memuat pelanggan lainnya...
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.footer}>
+              <Text style={styles.footerText}>
+                Tekan lama pelanggan untuk menghapus data.
+              </Text>
+            </View>
+          )
         }
       />
     </Page>
@@ -596,6 +666,19 @@ const styles = StyleSheet.create({
   },
 
   // FOOTER
+  loadingMoreFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 14,
+  },
+
+  loadingMoreText: {
+    fontSize: 11,
+    color: COLORS.muted,
+  },
+
   footer: {
     marginTop: 18,
     paddingVertical: 13,

@@ -7,15 +7,12 @@ import Wallet from "lucide-react-native/icons/wallet";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
-import {
-  ORDER_FILTER_OPTIONS,
-  ORDER_STATUS_BADGE,
-  ORDER_STATUS_LABELS,
-} from "../../constants/order.presentation";
 import { AddButton, C, Empty, Page, SearchBox, money } from "../../components/ui";
 import { getOrders } from "../../services/order.service";
 import type { OrderStatus } from "../../types/database";
 import { formatDateShort } from "../../utils/format";
+
+const PAGE_SIZE = 30;
 
 const UI = {
   background: "#EEF1F5",
@@ -51,10 +48,6 @@ export const OrderListItem = memo(function OrderListItem({
   isLast,
   onPress,
 }: OrderListItemProps) {
-  const badge = ORDER_STATUS_BADGE[order.status] || {
-    bg: "#E5E7EB",
-    text: "#4B5563",
-  };
   const remaining = Number(order.remaining) || 0;
   const isPaid = order.payment_status === "paid" || remaining <= 0;
 
@@ -117,16 +110,25 @@ export default function Orders() {
   const [status, setStatus] = useState<OrderStatus | undefined>();
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
 
   const isMounted = useRef(true);
   const queryRef = useRef(q);
   const statusRef = useRef(status);
+  const rowCountRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const requestIdRef = useRef(0);
   const hasLoadedOnce = useRef(false);
 
   useEffect(() => {
     queryRef.current = q;
     statusRef.current = status;
   }, [q, status]);
+
+  useEffect(() => {
+    rowCountRef.current = rows.length;
+  }, [rows.length]);
 
   useEffect(() => {
     isMounted.current = true;
@@ -136,30 +138,65 @@ export default function Orders() {
   }, []);
 
   const fetchOrders = useCallback(
-    async (searchValue: string, statusValue: OrderStatus | undefined) => {
-      const showFullSpinner = !hasLoadedOnce.current;
-      if (showFullSpinner) {
-        setInitialLoading(true);
+    async (
+      mode: "initial" | "refresh" | "more",
+      searchValue: string,
+      statusValue: OrderStatus | undefined,
+    ) => {
+      if (mode === "more" && loadingMoreRef.current) return;
+
+      const requestId = ++requestIdRef.current;
+      const offset = mode === "more" ? rowCountRef.current : 0;
+
+      if (mode === "more") {
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
       } else {
-        setRefreshing(true);
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+        if (mode === "initial") {
+          setInitialLoading(true);
+        } else {
+          setRefreshing(true);
+        }
       }
 
       try {
         const data = await getOrders({
           search: searchValue.trim(),
           status: statusValue,
-          limit: 100,
+          limit: PAGE_SIZE + 1,
+          offset,
         });
-        if (!isMounted.current) return;
-        setRows(Array.isArray(data) ? data : []);
-        hasLoadedOnce.current = true;
+        if (!isMounted.current || requestId !== requestIdRef.current) return;
+
+        const list = Array.isArray(data) ? data : [];
+        const nextHasMore = list.length > PAGE_SIZE;
+        const page = nextHasMore ? list.slice(0, PAGE_SIZE) : list;
+
+        if (mode === "more") {
+          setRows((prev) => {
+            const seen = new Set(prev.map((r) => r.id));
+            const uniqueNext = page.filter((r: any) => !seen.has(r.id));
+            return [...prev, ...uniqueNext];
+          });
+        } else {
+          setRows(page);
+          hasLoadedOnce.current = true;
+        }
+        setHasMore(nextHasMore);
       } catch (err: any) {
-        if (!isMounted.current) return;
+        if (!isMounted.current || requestId !== requestIdRef.current) return;
         Alert.alert("Gagal", err?.message || "Gagal memuat data pesanan.");
       } finally {
-        if (!isMounted.current) return;
-        setInitialLoading(false);
-        setRefreshing(false);
+        if (!isMounted.current || requestId !== requestIdRef.current) return;
+        if (mode === "more") {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        } else {
+          setInitialLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [],
@@ -168,24 +205,35 @@ export default function Orders() {
   // Muat ulang saat layar kembali fokus
   useFocusEffect(
     useCallback(() => {
-      fetchOrders(queryRef.current, statusRef.current);
+      fetchOrders(
+        hasLoadedOnce.current ? "refresh" : "initial",
+        queryRef.current,
+        statusRef.current,
+      );
     }, [fetchOrders]),
   );
 
   // Muat ulang saat filter status berubah
   useEffect(() => {
     if (!hasLoadedOnce.current) return;
-    fetchOrders(queryRef.current, status);
+    fetchOrders("refresh", queryRef.current, status);
   }, [status, fetchOrders]);
 
   // Debounce saat mengetik kata kunci pencarian
   useEffect(() => {
     if (!hasLoadedOnce.current) return;
     const timer = setTimeout(() => {
-      fetchOrders(q, statusRef.current);
+      fetchOrders("refresh", q, statusRef.current);
     }, 250);
     return () => clearTimeout(timer);
   }, [q, fetchOrders]);
+
+  const handleLoadMore = useCallback(() => {
+    if (!hasMore || loadingMore || loadingMoreRef.current || initialLoading || refreshing) {
+      return;
+    }
+    fetchOrders("more", queryRef.current, statusRef.current);
+  }, [hasMore, loadingMore, initialLoading, refreshing, fetchOrders]);
 
   const handleOpenCreate = useCallback(() => router.push("/orders/create"), []);
   const keyExtractor = useCallback((item: any) => String(item.id), []);
@@ -220,7 +268,9 @@ export default function Orders() {
       <View style={styles.listHeaderRow}>
         <Text style={styles.listTitle}>Daftar Pesanan</Text>
         <Text style={styles.listCount}>
-          {refreshing ? "Memperbarui..." : `${rows.length} Pesanan`}
+          {refreshing
+            ? "Memperbarui..."
+            : `${rows.length}${hasMore ? "+" : ""} Pesanan`}
         </Text>
       </View>
 
@@ -242,8 +292,22 @@ export default function Orders() {
             keyExtractor={keyExtractor}
             showsVerticalScrollIndicator={false}
             refreshing={refreshing}
-            onRefresh={() => fetchOrders(queryRef.current, statusRef.current)}
+            onRefresh={() =>
+              fetchOrders("refresh", queryRef.current, statusRef.current)
+            }
+            onEndReached={handleLoadMore}
+            onEndReachedThreshold={0.4}
             keyboardShouldPersistTaps="handled"
+            ListFooterComponent={
+              loadingMore ? (
+                <View style={styles.footerLoading}>
+                  <ActivityIndicator size="small" color={UI.primary} />
+                  <Text style={styles.footerLoadingText}>
+                    Memuat pesanan lainnya...
+                  </Text>
+                </View>
+              ) : undefined
+            }
           />
         </View>
       )}
@@ -423,5 +487,17 @@ const styles = StyleSheet.create({
   paymentValue: {
     fontSize: 11,
     fontWeight: "900",
+  },
+  footerLoading: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 14,
+  },
+  footerLoadingText: {
+    fontSize: 11,
+    color: UI.muted,
+    fontWeight: "600",
   },
 });
