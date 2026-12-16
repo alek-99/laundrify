@@ -19,6 +19,7 @@ const BLUETOOTH_PERMISSIONS = [
   },
   {
     "android:name": "android.permission.ACCESS_FINE_LOCATION",
+    "android:maxSdkVersion": "30",
   },
 ];
 
@@ -29,7 +30,10 @@ function upsertPermission(permissions, attrs) {
   );
 
   if (existingIndex >= 0) {
-    permissions[existingIndex] = { $: { ...attrs } };
+    permissions[existingIndex] = {
+      ...permissions[existingIndex],
+      $: { ...permissions[existingIndex].$, ...attrs },
+    };
   } else {
     permissions.push({ $: { ...attrs } });
   }

@@ -8,7 +8,7 @@ import {
   Unplug,
   X,
 } from "lucide-react-native";
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -22,6 +22,7 @@ import {
 } from "react-native";
 
 import {
+  getThermalPrinterState,
   useThermalPrinter,
   type ThermalPrinterDevice,
 } from "@/hooks/useThermalPrinter";
@@ -33,6 +34,8 @@ export interface PrinterSelectorModalProps {
   onConnected?: (printer: ThermalPrinterDevice) => void;
   /** Nama toko untuk ditampilkan di hasil Test Print */
   storeName?: string;
+  /** Pertahankan pesan error terakhir saat modal terbuka (mis. setelah silent print gagal) */
+  preserveErrorOnOpen?: boolean;
 }
 
 const COLORS = {
@@ -56,6 +59,7 @@ export function PrinterSelectorModal({
   onClose,
   onConnected,
   storeName,
+  preserveErrorOnOpen = false,
 }: PrinterSelectorModalProps) {
   const {
     devices,
@@ -65,6 +69,7 @@ export function PrinterSelectorModal({
     isConnecting,
     connectingAddress,
     isPrinting,
+    isCheckingConnection,
     errorMessage,
     permissionDeniedPermanently,
     scanPrinters,
@@ -74,40 +79,102 @@ export function PrinterSelectorModal({
     clearError,
   } = useThermalPrinter();
 
+  const [preservedError, setPreservedError] = useState<string | null>(null);
+
   const isMountedRef = useRef(true);
+  const isVisibleRef = useRef(visible);
+  const prevVisibleRef = useRef(false);
+  const openSessionIdRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      isVisibleRef.current = false;
+      openSessionIdRef.current += 1;
     };
   }, []);
 
-  // Otomatis pindai perangkat saat modal dibuka
+  // Otomatis pindai perangkat saat modal dibuka (visible: false -> true)
   useEffect(() => {
-    if (visible) {
-      clearError();
+    isVisibleRef.current = visible;
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+
+    if (visible && !wasVisible) {
+      openSessionIdRef.current += 1;
+      if (preserveErrorOnOpen) {
+        // Simpan pesan kegagalan terakhir agar tidak hilang saat scan otomatis berjalan
+        setPreservedError(getThermalPrinterState().errorMessage);
+      } else {
+        setPreservedError(null);
+        clearError();
+      }
       void scanPrinters();
+    } else if (!visible && wasVisible) {
+      openSessionIdRef.current += 1;
+      setPreservedError(null);
     }
-  }, [visible, scanPrinters, clearError]);
+  }, [visible, preserveErrorOnOpen, scanPrinters, clearError]);
+
+  const canDismiss = !isConnecting && !isPrinting;
+
+  const handleRequestClose = useCallback(() => {
+    if (!canDismiss) return;
+    onClose();
+  }, [canDismiss, onClose]);
+
+  const handleManualScan = useCallback(async () => {
+    if (isScanning || isConnecting || isCheckingConnection) return;
+    setPreservedError(null);
+    clearError();
+    await scanPrinters();
+  }, [clearError, isCheckingConnection, isConnecting, isScanning, scanPrinters]);
 
   const handleSelectDevice = useCallback(
     async (device: ThermalPrinterDevice) => {
-      if (isConnecting || isPrinting) return;
+      if (isConnecting || isPrinting || isCheckingConnection) return;
+
+      const sessionId = openSessionIdRef.current;
+      setPreservedError(null);
 
       const ok = await connectPrinter(device);
-      if (!isMountedRef.current) return;
+      if (
+        !isMountedRef.current ||
+        !isVisibleRef.current ||
+        sessionId !== openSessionIdRef.current
+      ) {
+        return;
+      }
 
       if (ok) {
         onConnected?.(device);
       }
     },
-    [connectPrinter, isConnecting, isPrinting, onConnected],
+    [connectPrinter, isCheckingConnection, isConnecting, isPrinting, onConnected],
   );
 
   const handleTestPrint = useCallback(async () => {
+    if (
+      !connectedPrinter ||
+      isPrinting ||
+      isConnecting ||
+      isCheckingConnection
+    ) {
+      return;
+    }
+
+    const sessionId = openSessionIdRef.current;
+    setPreservedError(null);
+
     const ok = await printTestPage(storeName);
-    if (!isMountedRef.current) return;
+    if (
+      !isMountedRef.current ||
+      !isVisibleRef.current ||
+      sessionId !== openSessionIdRef.current
+    ) {
+      return;
+    }
 
     if (ok) {
       Alert.alert(
@@ -115,11 +182,22 @@ export function PrinterSelectorModal({
         "Struk uji coba telah dikirim ke printer thermal 58mm.",
       );
     }
-  }, [printTestPage, storeName]);
+  }, [
+    connectedPrinter,
+    isCheckingConnection,
+    isConnecting,
+    isPrinting,
+    printTestPage,
+    storeName,
+  ]);
 
   const handleDisconnect = useCallback(async () => {
+    if (isConnecting || isPrinting || isCheckingConnection) return;
+    setPreservedError(null);
     await disconnectPrinter();
-  }, [disconnectPrinter]);
+  }, [disconnectPrinter, isCheckingConnection, isConnecting, isPrinting]);
+
+  const displayedError = errorMessage || preservedError;
 
   const renderDeviceItem = useCallback(
     ({ item }: { item: ThermalPrinterDevice }) => {
@@ -134,7 +212,7 @@ export function PrinterSelectorModal({
       return (
         <Pressable
           onPress={() => void handleSelectDevice(item)}
-          disabled={isConnecting || isPrinting}
+          disabled={isConnecting || isPrinting || isCheckingConnection}
           style={({ pressed }) => [
             styles.deviceRow,
             isCurrent && styles.deviceRowConnected,
@@ -184,6 +262,7 @@ export function PrinterSelectorModal({
       isConnecting,
       connectingAddress,
       isPrinting,
+      isCheckingConnection,
       handleSelectDevice,
     ],
   );
@@ -193,10 +272,14 @@ export function PrinterSelectorModal({
       visible={visible}
       transparent
       animationType="slide"
-      onRequestClose={onClose}
+      onRequestClose={handleRequestClose}
     >
       <View style={styles.backdrop}>
-        <Pressable style={styles.backdropDismiss} onPress={onClose} />
+        <Pressable
+          style={styles.backdropDismiss}
+          onPress={handleRequestClose}
+          disabled={!canDismiss}
+        />
 
         <View style={styles.sheet}>
           {/* Header Modal */}
@@ -216,8 +299,9 @@ export function PrinterSelectorModal({
             </View>
 
             <Pressable
-              onPress={onClose}
-              style={styles.closeBtn}
+              onPress={handleRequestClose}
+              disabled={!canDismiss}
+              style={[styles.closeBtn, !canDismiss && styles.btnDisabled]}
               hitSlop={8}
               accessibilityLabel="Tutup modal printer"
             >
@@ -226,11 +310,11 @@ export function PrinterSelectorModal({
           </View>
 
           {/* Pesan Error Ramah Kasir */}
-          {errorMessage ? (
+          {displayedError ? (
             <View style={styles.errorBox}>
               <AlertCircle size={16} color={COLORS.red} />
               <View style={{ flex: 1 }}>
-                <Text style={styles.errorText}>{errorMessage}</Text>
+                <Text style={styles.errorText}>{displayedError}</Text>
                 {permissionDeniedPermanently ? (
                   <Pressable
                     onPress={() => void Linking.openSettings()}
@@ -249,12 +333,13 @@ export function PrinterSelectorModal({
           {/* Bar Aksi: Refresh/Scan & Test Print */}
           <View style={styles.actionRow}>
             <Pressable
-              onPress={() => void scanPrinters()}
-              disabled={isScanning || isConnecting}
+              onPress={() => void handleManualScan()}
+              disabled={isScanning || isConnecting || isCheckingConnection}
               style={({ pressed }) => [
                 styles.actionBtn,
                 styles.scanBtn,
-                (isScanning || isConnecting) && styles.btnDisabled,
+                (isScanning || isConnecting || isCheckingConnection) &&
+                  styles.btnDisabled,
                 pressed && styles.btnPressed,
               ]}
             >
@@ -270,11 +355,19 @@ export function PrinterSelectorModal({
 
             <Pressable
               onPress={() => void handleTestPrint()}
-              disabled={!connectedPrinter || isPrinting || isConnecting}
+              disabled={
+                !connectedPrinter ||
+                isPrinting ||
+                isConnecting ||
+                isCheckingConnection
+              }
               style={({ pressed }) => [
                 styles.actionBtn,
                 styles.testBtn,
-                (!connectedPrinter || isPrinting || isConnecting) &&
+                (!connectedPrinter ||
+                  isPrinting ||
+                  isConnecting ||
+                  isCheckingConnection) &&
                   styles.btnDisabled,
                 pressed && styles.btnPressed,
               ]}
@@ -326,8 +419,12 @@ export function PrinterSelectorModal({
           {connectedPrinter ? (
             <Pressable
               onPress={() => void handleDisconnect()}
-              disabled={isConnecting || isPrinting}
-              style={styles.disconnectBtn}
+              disabled={isConnecting || isPrinting || isCheckingConnection}
+              style={[
+                styles.disconnectBtn,
+                (isConnecting || isPrinting || isCheckingConnection) &&
+                  styles.btnDisabled,
+              ]}
             >
               <Unplug size={15} color={COLORS.red} />
               <Text style={styles.disconnectText}>

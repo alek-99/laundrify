@@ -14,6 +14,7 @@ interface ThermalPrinterNativeModule {
   getConnectedPrinterAddress(): Promise<string | null>;
   disconnectPrinter(): Promise<void>;
   writeBase64(base64Data: string): Promise<boolean>;
+  writeImageBase64(base64Data: string, maxWidth: number): Promise<boolean>;
 }
 
 function loadNativeModule(): ThermalPrinterNativeModule | null {
@@ -89,4 +90,11 @@ export async function disconnectPrinter(): Promise<void> {
 
 export async function writeBase64(base64Data: string): Promise<boolean> {
   return requireModule().writeBase64(base64Data);
+}
+
+export async function writeImageBase64(
+  base64Data: string,
+  maxWidth = 240,
+): Promise<boolean> {
+  return requireModule().writeImageBase64(base64Data, maxWidth);
 }

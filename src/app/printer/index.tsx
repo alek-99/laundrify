@@ -130,17 +130,17 @@ export default function PrinterScreen() {
   }, [checkConnectionStatus, isCheckingConnection, isConnecting, isPrinting]);
 
   const handleScan = useCallback(async () => {
-    if (isScanning || isConnecting) return;
+    if (isScanning || isConnecting || isCheckingConnection) return;
     clearError();
     await scanPrinters();
-  }, [clearError, isConnecting, isScanning, scanPrinters]);
+  }, [clearError, isCheckingConnection, isConnecting, isScanning, scanPrinters]);
 
   const handleSelectDevice = useCallback(
     async (device: ThermalPrinterDevice) => {
-      if (isConnecting || isPrinting) return;
+      if (isConnecting || isPrinting || isCheckingConnection) return;
       await connectPrinter(device);
     },
-    [connectPrinter, isConnecting, isPrinting],
+    [connectPrinter, isCheckingConnection, isConnecting, isPrinting],
   );
 
   const handleTestPrint = useCallback(async () => {
@@ -170,12 +170,12 @@ export default function PrinterScreen() {
   ]);
 
   const handleDisconnect = useCallback(async () => {
-    if (isConnecting || isPrinting) return;
+    if (isConnecting || isPrinting || isCheckingConnection) return;
     await disconnectPrinter();
-  }, [disconnectPrinter, isConnecting, isPrinting]);
+  }, [disconnectPrinter, isCheckingConnection, isConnecting, isPrinting]);
 
   const handleForgetPrinter = useCallback(() => {
-    if (isConnecting || isPrinting) return;
+    if (isConnecting || isPrinting || isCheckingConnection) return;
 
     const targetName =
       savedPrinter?.device_name ||
@@ -199,6 +199,7 @@ export default function PrinterScreen() {
   }, [
     connectedPrinter?.device_name,
     forgetSavedPrinter,
+    isCheckingConnection,
     isConnecting,
     isPrinting,
     savedPrinter?.device_name,
@@ -476,11 +477,12 @@ export default function PrinterScreen() {
         <View style={styles.actionRow}>
           <Pressable
             onPress={() => void handleScan()}
-            disabled={isScanning || isConnecting}
+            disabled={isScanning || isConnecting || isCheckingConnection}
             style={({ pressed }) => [
               styles.actionBtn,
               styles.scanBtn,
-              (isScanning || isConnecting) && styles.disabled,
+              (isScanning || isConnecting || isCheckingConnection) &&
+                styles.disabled,
               pressed && styles.pressed,
             ]}
           >
@@ -526,11 +528,12 @@ export default function PrinterScreen() {
             {connectedPrinter ? (
               <Pressable
                 onPress={() => void handleDisconnect()}
-                disabled={isConnecting || isPrinting}
+                disabled={isConnecting || isPrinting || isCheckingConnection}
                 style={({ pressed }) => [
                   styles.secondaryBtn,
                   styles.disconnectBtn,
-                  (isConnecting || isPrinting) && styles.disabled,
+                  (isConnecting || isPrinting || isCheckingConnection) &&
+                    styles.disabled,
                   pressed && styles.pressed,
                 ]}
               >
@@ -542,11 +545,12 @@ export default function PrinterScreen() {
             {savedPrinter ? (
               <Pressable
                 onPress={handleForgetPrinter}
-                disabled={isConnecting || isPrinting}
+                disabled={isConnecting || isPrinting || isCheckingConnection}
                 style={({ pressed }) => [
                   styles.secondaryBtn,
                   styles.forgetBtn,
-                  (isConnecting || isPrinting) && styles.disabled,
+                  (isConnecting || isPrinting || isCheckingConnection) &&
+                    styles.disabled,
                   pressed && styles.pressed,
                 ]}
               >
@@ -624,11 +628,11 @@ export default function PrinterScreen() {
                 <Pressable
                   key={item.inner_mac_address}
                   onPress={() => void handleSelectDevice(item)}
-                  disabled={isConnecting || isPrinting}
+                  disabled={isConnecting || isPrinting || isCheckingConnection}
                   style={({ pressed }) => [
                     styles.deviceRow,
                     isCurrent && styles.deviceRowConnected,
-                    (isConnecting || isPrinting) &&
+                    (isConnecting || isPrinting || isCheckingConnection) &&
                       !isRowConnecting &&
                       styles.disabled,
                     pressed && styles.pressed,

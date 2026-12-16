@@ -12,6 +12,7 @@ import {
   isPrinterConnected as nativeIsPrinterConnected,
   isThermalPrinterNativeAvailable,
   writeBase64 as nativeWriteBase64,
+  writeImageBase64 as nativeWriteImageBase64,
   type NativeBondedDevice,
 } from "../../modules/thermal-printer";
 import {
@@ -96,8 +97,14 @@ let storeState: ThermalPrinterState = {
 
 const listeners = new Set<Listener>();
 let hasAttemptedInitialHydration = false;
+let connectGeneration = 0;
+let cancelGeneration = 0;
 let activeConnectPromise: Promise<boolean> | null = null;
+let activeConnectTargetMac: string | null = null;
+let activeConnectSilent = true;
+let activeConnectMaxRetries = 1;
 let activeCheckPromise: Promise<PrinterConnectionCheckResult> | null = null;
+let isPrintLocked = false;
 
 function emitState(partial: Partial<ThermalPrinterState>): void {
   storeState = { ...storeState, ...partial };
@@ -109,6 +116,14 @@ function subscribe(listener: Listener): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * Mengembalikan snapshot state thermal printer terbaru secara sinkron
+ * (menghindari stale closure pada handler async UI setelah connect/print).
+ */
+export function getThermalPrinterState(): ThermalPrinterState {
+  return storeState;
 }
 
 function getSnapshot(): ThermalPrinterState {
@@ -392,19 +407,54 @@ async function connectWithRetryInternal(
     return false;
   }
 
-  // Cegah dua proses connect berjalan bersamaan di socket Bluetooth yang sama
-  if (activeConnectPromise) {
+  const targetMac = printer.inner_mac_address.trim();
+  const requestedAttempts = Math.max(1, maxRetries);
+
+  // Jika koneksi ke MAC yang sama sedang berlangsung, gabungkan (coalesce)
+  // sambil meng-upgrade opsi silent/maxRetries agar panggilan eksplisit tidak teredam.
+  if (activeConnectPromise && sameMac(activeConnectTargetMac, targetMac)) {
+    if (!silent) {
+      activeConnectSilent = false;
+      emitState({ errorMessage: null });
+    }
+    if (requestedAttempts > activeConnectMaxRetries) {
+      activeConnectMaxRetries = requestedAttempts;
+    }
     return activeConnectPromise;
   }
 
+  // Jika sedang menyambung ke MAC berbeda, batalkan generasi sebelumnya secara bersih
+  const previousPromise = activeConnectPromise;
+  const myGeneration = ++connectGeneration;
+  activeConnectTargetMac = targetMac;
+  activeConnectSilent = silent;
+  activeConnectMaxRetries = requestedAttempts;
+
+  const abortPreviousPromise = previousPromise
+    ? nativeDisconnectPrinter().catch(() => undefined)
+    : null;
+
   const run = async (): Promise<boolean> => {
+    if (previousPromise) {
+      await Promise.all([
+        abortPreviousPromise,
+        previousPromise.catch(() => false),
+      ]);
+      if (myGeneration !== connectGeneration) {
+        return false;
+      }
+    }
+
     const adapterStatus = await checkBluetoothAdapterReady();
+    if (myGeneration !== connectGeneration) {
+      return false;
+    }
     if (!adapterStatus.ready) {
       emitState({
         connectedPrinter: null,
         isConnecting: false,
         connectingAddress: null,
-        errorMessage: silent
+        errorMessage: activeConnectSilent
           ? storeState.errorMessage
           : adapterStatus.message || BLUETOOTH_OFF_MESSAGE,
       });
@@ -413,29 +463,44 @@ async function connectWithRetryInternal(
 
     emitState({
       isConnecting: true,
-      connectingAddress: printer.inner_mac_address,
-      ...(silent ? {} : { errorMessage: null }),
+      connectingAddress: targetMac,
+      ...(activeConnectSilent ? {} : { errorMessage: null }),
     });
 
     let lastError: unknown = null;
-    const attempts = Math.max(1, maxRetries);
 
-    for (let attempt = 1; attempt <= attempts; attempt++) {
+    for (let attempt = 1; attempt <= activeConnectMaxRetries; attempt++) {
+      if (myGeneration !== connectGeneration) {
+        return false;
+      }
+
       try {
-        const connectedNative = await nativeConnectPrinter(
-          printer.inner_mac_address,
-        );
+        const connectedNative = await nativeConnectPrinter(targetMac);
+
+        if (myGeneration !== connectGeneration) {
+          await nativeDisconnectPrinter().catch(() => undefined);
+          return false;
+        }
 
         const normalized: ThermalPrinterDevice = normalizeDevice(
           {
             device_name: connectedNative?.device_name || printer.device_name,
             inner_mac_address:
-              connectedNative?.inner_mac_address || printer.inner_mac_address,
+              connectedNative?.inner_mac_address || targetMac,
           },
           printer.device_name || "Printer Bluetooth",
         );
 
         await persistLastPrinter(normalized);
+
+        if (myGeneration !== connectGeneration) {
+          if (!storeState.savedPrinter) {
+            await persistLastPrinter(null);
+          }
+          await nativeDisconnectPrinter().catch(() => undefined);
+          return false;
+        }
+
         emitState({
           connectedPrinter: normalized,
           savedPrinter: normalized,
@@ -448,8 +513,15 @@ async function connectWithRetryInternal(
       } catch (err) {
         lastError = err;
 
+        if (myGeneration !== connectGeneration) {
+          return false;
+        }
+
         // Jangan retry percuma jika Bluetooth ternyata dimatikan
         const btStillOn = await nativeIsBluetoothEnabled().catch(() => false);
+        if (myGeneration !== connectGeneration) {
+          return false;
+        }
         if (!btStillOn) {
           lastError = new Error(BLUETOOTH_OFF_MESSAGE);
           break;
@@ -461,36 +533,53 @@ async function connectWithRetryInternal(
           // Abaikan error saat reset socket sebelum retry berikutnya
         }
 
-        if (attempt < attempts) {
+        if (myGeneration !== connectGeneration) {
+          return false;
+        }
+
+        if (attempt < activeConnectMaxRetries) {
           await sleep(RETRY_DELAY_MS * attempt);
+          if (myGeneration !== connectGeneration) {
+            return false;
+          }
         }
       }
+    }
+
+    if (myGeneration !== connectGeneration) {
+      return false;
     }
 
     emitState({
       connectedPrinter: null,
       isConnecting: false,
       connectingAddress: null,
-      errorMessage: silent
+      errorMessage: activeConnectSilent
         ? storeState.errorMessage
         : mapNativeErrorToFriendlyMessage(lastError),
     });
     return false;
   };
 
-  activeConnectPromise = run().finally(() => {
-    activeConnectPromise = null;
+  let currentPromise: Promise<boolean>;
+  currentPromise = run().finally(() => {
+    if (activeConnectPromise === currentPromise) {
+      activeConnectPromise = null;
+      activeConnectTargetMac = null;
+    }
   });
 
-  return activeConnectPromise;
+  activeConnectPromise = currentPromise;
+  return currentPromise;
 }
 
 async function hydrateAndAutoReconnectOnce(): Promise<void> {
   if (hasAttemptedInitialHydration) return;
   hasAttemptedInitialHydration = true;
 
+  const startGeneration = connectGeneration;
   const saved = await readSavedPrinterFromStorage();
-  if (!saved) return;
+  if (!saved || startGeneration !== connectGeneration) return;
 
   emitState({ savedPrinter: saved });
 
@@ -499,15 +588,17 @@ async function hydrateAndAutoReconnectOnce(): Promise<void> {
   // Jangan memunculkan dialog izin mendadak saat app baru dibuka;
   // auto-reconnect di latar belakang hanya jalan jika izin sudah diberikan sebelumnya.
   const hasPerms = await checkBluetoothPermissionsSilently();
-  if (!hasPerms) return;
+  if (!hasPerms || startGeneration !== connectGeneration) return;
 
   const btEnabled = await nativeIsBluetoothEnabled().catch(() => false);
-  if (!btEnabled) return;
+  if (!btEnabled || startGeneration !== connectGeneration) return;
 
   try {
     const alreadyConnected = await nativeIsPrinterConnected();
+    if (startGeneration !== connectGeneration) return;
     if (alreadyConnected) {
       const addr = await nativeGetConnectedPrinterAddress();
+      if (startGeneration !== connectGeneration) return;
       if (addr) {
         emitState({
           connectedPrinter: resolveConnectedDeviceByAddress(addr, saved),
@@ -517,6 +608,10 @@ async function hydrateAndAutoReconnectOnce(): Promise<void> {
     }
   } catch {
     // Lanjutkan ke percobaan reconnect normal
+  }
+
+  if (startGeneration !== connectGeneration || !storeState.savedPrinter) {
+    return;
   }
 
   await connectWithRetryInternal(saved, 1, true);
@@ -636,6 +731,16 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
    * Memutuskan koneksi Bluetooth aktif saat ini (tetap menyimpan printer terakhir untuk reconnect nanti).
    */
   const disconnectPrinter = useCallback(async (): Promise<void> => {
+    connectGeneration++;
+    cancelGeneration++;
+    activeConnectTargetMac = null;
+    emitState({
+      connectedPrinter: null,
+      isConnecting: false,
+      connectingAddress: null,
+      lastCheckResult: null,
+      errorMessage: null,
+    });
     if (isNativeBleAvailable()) {
       try {
         await nativeDisconnectPrinter();
@@ -643,21 +748,39 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
         // Abaikan bila socket memang sudah tertutup
       }
     }
-    emitState({
-      connectedPrinter: null,
-      lastCheckResult: null,
-      errorMessage: null,
-    });
   }, []);
 
   /**
    * Memutuskan koneksi dan menghapus printer tersimpan dari AsyncStorage.
    */
   const forgetSavedPrinter = useCallback(async (): Promise<void> => {
-    await disconnectPrinter();
+    const myGen = ++connectGeneration;
+    cancelGeneration++;
+    activeConnectTargetMac = null;
+    emitState({
+      connectedPrinter: null,
+      savedPrinter: null,
+      isConnecting: false,
+      connectingAddress: null,
+      lastCheckResult: null,
+      errorMessage: null,
+    });
+    if (isNativeBleAvailable()) {
+      try {
+        await nativeDisconnectPrinter();
+      } catch {
+        // Abaikan bila socket memang sudah tertutup
+      }
+    }
     await persistLastPrinter(null);
-    emitState({ savedPrinter: null, lastCheckResult: null });
-  }, [disconnectPrinter]);
+    if (myGen === connectGeneration) {
+      emitState({
+        connectedPrinter: null,
+        savedPrinter: null,
+        lastCheckResult: null,
+      });
+    }
+  }, []);
 
   /**
    * Memverifikasi status koneksi Bluetooth & kesiapan printer thermal secara langsung
@@ -670,10 +793,25 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
       }
 
       const run = async (): Promise<PrinterConnectionCheckResult> => {
+        const startGeneration = connectGeneration;
+        const startCancelGeneration = cancelGeneration;
         emitState({
           isCheckingConnection: true,
           errorMessage: null,
         });
+
+        const buildCancelledResult = (): PrinterConnectionCheckResult => {
+          const result: PrinterConnectionCheckResult = {
+            connected: false,
+            printer: null,
+            message: "Pemeriksaan koneksi dibatalkan.",
+            checkedAt: formatCheckTimestamp(),
+          };
+          emitState({
+            isCheckingConnection: false,
+          });
+          return result;
+        };
 
         try {
           if (!isNativeBleAvailable()) {
@@ -695,6 +833,9 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
           }
 
           const perm = await requestBluetoothPermissions();
+          if (startGeneration !== connectGeneration) {
+            return buildCancelledResult();
+          }
           if (!perm.granted) {
             const message = perm.message || "Izin Bluetooth belum diberikan.";
             const result: PrinterConnectionCheckResult = {
@@ -714,6 +855,9 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
           }
 
           const adapterStatus = await checkBluetoothAdapterReady();
+          if (startGeneration !== connectGeneration) {
+            return buildCancelledResult();
+          }
           if (!adapterStatus.ready) {
             const message = adapterStatus.message || BLUETOOTH_OFF_MESSAGE;
             const result: PrinterConnectionCheckResult = {
@@ -735,6 +879,9 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
           let target = storeState.connectedPrinter ?? storeState.savedPrinter;
           if (!target) {
             target = await readSavedPrinterFromStorage();
+            if (startGeneration !== connectGeneration) {
+              return buildCancelledResult();
+            }
             if (target) {
               emitState({ savedPrinter: target });
             }
@@ -742,8 +889,14 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
 
           // Cek status socket RFCOMM native yang sebenarnya (bukan state JS semata)
           const isNativeSocketConnected = await nativeIsPrinterConnected();
+          if (startGeneration !== connectGeneration) {
+            return buildCancelledResult();
+          }
           if (isNativeSocketConnected) {
             const connectedAddress = await nativeGetConnectedPrinterAddress();
+            if (startGeneration !== connectGeneration) {
+              return buildCancelledResult();
+            }
             const activePrinter = connectedAddress
               ? resolveConnectedDeviceByAddress(connectedAddress, target)
               : target;
@@ -772,7 +925,14 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
             emitState({ connectedPrinter: null });
           }
 
-          if (!target) {
+          // Verifikasi ulang savedPrinter & generation tepat sebelum mencoba reconnect
+          const currentTarget =
+            storeState.connectedPrinter ?? storeState.savedPrinter;
+          if (startGeneration !== connectGeneration) {
+            return buildCancelledResult();
+          }
+
+          if (!currentTarget) {
             const result: PrinterConnectionCheckResult = {
               connected: false,
               printer: null,
@@ -791,9 +951,21 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
           }
 
           // Coba 1x reconnect ke printer tersimpan saat socket sedang terputus
-          const reconnected = await connectWithRetryInternal(target, 1, false);
+          const reconnected = await connectWithRetryInternal(
+            currentTarget,
+            1,
+            false,
+          );
+          if (
+            startCancelGeneration !== cancelGeneration ||
+            (!storeState.savedPrinter && !storeState.connectedPrinter) ||
+            (!reconnected &&
+              (storeState.isConnecting || storeState.connectedPrinter !== null))
+          ) {
+            return buildCancelledResult();
+          }
           if (reconnected) {
-            const activePrinter = storeState.connectedPrinter ?? target;
+            const activePrinter = storeState.connectedPrinter ?? currentTarget;
             const result: PrinterConnectionCheckResult = {
               connected: true,
               printer: activePrinter,
@@ -812,7 +984,7 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
 
           const failMessage =
             storeState.errorMessage ||
-            `Printer ${target.device_name} tidak merespons. Pastikan printer menyala dan berada dekat HP.`;
+            `Printer ${currentTarget.device_name} tidak merespons. Pastikan printer menyala dan berada dekat HP.`;
           const result: PrinterConnectionCheckResult = {
             connected: false,
             printer: null,
@@ -859,6 +1031,7 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
    */
   const ensureConnected = useCallback(
     async (maxRetries = MAX_RECONNECT_ATTEMPTS): Promise<boolean> => {
+      const startCancelGeneration = cancelGeneration;
       if (!isNativeBleAvailable()) {
         emitState({
           errorMessage:
@@ -868,6 +1041,9 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
       }
 
       const perm = await requestBluetoothPermissions();
+      if (startCancelGeneration !== cancelGeneration) {
+        return false;
+      }
       if (!perm.granted) {
         emitState({
           errorMessage: perm.message || "Izin Bluetooth ditolak.",
@@ -877,6 +1053,9 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
       }
 
       const adapterStatus = await checkBluetoothAdapterReady();
+      if (startCancelGeneration !== cancelGeneration) {
+        return false;
+      }
       if (!adapterStatus.ready) {
         emitState({
           connectedPrinter: null,
@@ -889,6 +1068,9 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
       let target = storeState.connectedPrinter ?? storeState.savedPrinter;
       if (!target) {
         target = await readSavedPrinterFromStorage();
+        if (startCancelGeneration !== cancelGeneration) {
+          return false;
+        }
         if (target) {
           emitState({ savedPrinter: target });
         }
@@ -897,8 +1079,14 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
       // Cek kondisi socket native yang sesungguhnya
       try {
         const nativeConnected = await nativeIsPrinterConnected();
+        if (startCancelGeneration !== cancelGeneration) {
+          return false;
+        }
         if (nativeConnected) {
           const nativeAddress = await nativeGetConnectedPrinterAddress();
+          if (startCancelGeneration !== cancelGeneration) {
+            return false;
+          }
           if (
             nativeAddress &&
             (!target || sameMac(nativeAddress, target.inner_mac_address))
@@ -923,15 +1111,20 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
         // Lanjutkan ke alur reconnect di bawah
       }
 
+      if (startCancelGeneration !== cancelGeneration) {
+        return false;
+      }
+
       if (storeState.connectedPrinter) {
         emitState({ connectedPrinter: null });
       }
 
-      if (!target) {
+      const currentTarget = storeState.savedPrinter ?? target;
+      if (!currentTarget || startCancelGeneration !== cancelGeneration) {
         return false;
       }
 
-      return connectWithRetryInternal(target, maxRetries, false);
+      return connectWithRetryInternal(currentTarget, maxRetries, false);
     },
     [],
   );
@@ -946,19 +1139,27 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
       input: ReceiptPayload | FormattedReceipt | string,
       execOptions?: PrintExecutionOptions,
     ): Promise<boolean> => {
-      if (storeState.isPrinting) return false;
-
-      const maxRetries = execOptions?.maxRetries ?? MAX_RECONNECT_ATTEMPTS;
-      const ready = await ensureConnected(maxRetries);
-      if (!ready) {
-        return false;
-      }
-
+      // Kunci sinkron sebelum await apa pun agar double-tap tidak memicu cetak ganda (TOCTOU)
+      if (isPrintLocked || storeState.isPrinting) return false;
+      isPrintLocked = true;
       emitState({ isPrinting: true, errorMessage: null });
 
-      const retryTarget = storeState.connectedPrinter ?? storeState.savedPrinter;
-
       try {
+        const maxRetries = execOptions?.maxRetries ?? MAX_RECONNECT_ATTEMPTS;
+        const ready = await ensureConnected(maxRetries);
+        if (!ready) {
+          return false;
+        }
+
+        const retryTarget = storeState.connectedPrinter ?? storeState.savedPrinter;
+
+        const logoBase64 =
+          typeof input !== "string" &&
+          typeof input.logoBase64 === "string" &&
+          input.logoBase64.trim().length > 0
+            ? input.logoBase64.trim()
+            : undefined;
+
         const escPosBase64 = encodeEscPosReceiptBase64(input, {
           cut: execOptions?.printerOptions?.cut ?? true,
           beep: execOptions?.printerOptions?.beep ?? false,
@@ -966,6 +1167,15 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
         });
 
         const sendToPrinter = async (): Promise<void> => {
+          if (logoBase64) {
+            const logoWritten = await nativeWriteImageBase64(logoBase64, 240);
+            if (!logoWritten) {
+              throw new Error(
+                "ERR_BT_WRITE: Printer tidak mengonfirmasi penerimaan data logo.",
+              );
+            }
+          }
+
           const written = await nativeWriteBase64(escPosBase64);
           if (!written) {
             throw new Error(
@@ -1016,6 +1226,11 @@ export function useThermalPrinter(options?: { autoReconnectOnMount?: boolean }) 
           errorMessage: mapNativeErrorToFriendlyMessage(err),
         });
         return false;
+      } finally {
+        isPrintLocked = false;
+        if (storeState.isPrinting) {
+          emitState({ isPrinting: false });
+        }
       }
     },
     [ensureConnected],

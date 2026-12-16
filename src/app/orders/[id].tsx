@@ -52,7 +52,10 @@ import {
   PrinterStatusBadge,
 } from "@/components/printer/PrintButton";
 import { PrinterSelectorModal } from "@/components/printer/PrinterSelectorModal";
-import { useThermalPrinter } from "@/hooks/useThermalPrinter";
+import {
+  getThermalPrinterState,
+  useThermalPrinter,
+} from "@/hooks/useThermalPrinter";
 import { formatSingleThermalLabel } from "@/utils/receiptFormatter";
 import {
   Button,
@@ -448,8 +451,11 @@ export function PrintLabelModal({
     ? "LUNAS ✓"
     : `BELUM LUNAS (${money(order?.remaining || 0)})`;
 
-  const primaryInitialLabel =
-    count === 1
+  const primaryInitialLabel = !isNativeSupported
+    ? count === 1
+      ? "Cetak 1 Label"
+      : `Cetak Semua (${count} Label)`
+    : count === 1
       ? "Cetak Label"
       : `Cetak Label 1 / ${count}`;
 
@@ -834,7 +840,11 @@ export function PrintLabelModal({
             <View style={s.reprintNotice}>
               <Check size={14} color={UI.green} />
               <Text style={s.reprintNoticeText}>
-                Label {reprintedLabel} berhasil dicetak ulang ✓
+                {!isNativeSupported
+                  ? count === 1
+                    ? "Label berhasil dicetak ulang ✓"
+                    : `Semua ${count} label berhasil dicetak ulang ✓`
+                  : `Label ${reprintedLabel} berhasil dicetak ulang ✓`}
               </Text>
             </View>
           )}
@@ -870,9 +880,13 @@ export function PrintLabelModal({
                 )}
                 <Text style={s.labelPrimaryBtnText}>
                   {isPrintingLabel
-                    ? count === 1
-                      ? "Mencetak Label..."
-                      : `Mencetak Label ${printingLabelNumber ?? 1} / ${count}...`
+                    ? !isNativeSupported
+                      ? count === 1
+                        ? "Mencetak Label..."
+                        : `Mencetak ${count} Label...`
+                      : count === 1
+                        ? "Mencetak Label..."
+                        : `Mencetak Label ${printingLabelNumber ?? 1} / ${count}...`
                     : primaryInitialLabel}
                 </Text>
               </Pressable>
@@ -987,8 +1001,16 @@ export function PrintLabelModal({
                   )}
                   <Text style={s.labelSecondaryBtnText}>
                     {isPrintingLabel && isReprintingLabel
-                      ? `Mencetak Ulang Label ${count}...`
-                      : `Cetak Ulang Label ${count}`}
+                      ? !isNativeSupported
+                        ? count === 1
+                          ? "Mencetak Ulang Label..."
+                          : "Mencetak Ulang Semua Label..."
+                        : `Mencetak Ulang Label ${count}...`
+                      : !isNativeSupported
+                        ? count === 1
+                          ? "Cetak Ulang Label"
+                          : "Cetak Ulang Semua Label"
+                        : `Cetak Ulang Label ${count}`}
                   </Text>
                 </Pressable>
               </View>
@@ -1026,6 +1048,8 @@ export default function OrderDetail() {
 
   const [printerModalVisible, setPrinterModalVisible] =
     useState(false);
+  const [preservePrinterErrorOnOpen, setPreservePrinterErrorOnOpen] =
+    useState(false);
 
   const [printedCount, setPrintedCount] = useState(0);
   const [isPrintingLabel, setIsPrintingLabel] =
@@ -1045,7 +1069,6 @@ export default function OrderDetail() {
     connectedPrinter,
     savedPrinter,
     isNativeSupported,
-    errorMessage: printerErrorMessage,
     printReceipt,
   } = useThermalPrinter();
 
@@ -1166,11 +1189,12 @@ export default function OrderDetail() {
   // ===================================================
 
   const openPrinterSelectorFromLabel = useCallback(
-    (resumePrint?: (() => void) | null) => {
+    (resumePrint?: (() => void) | null, preserveError = false) => {
       if (!isMountedRef.current) return;
       clearModalTransitionTimer();
       pendingLabelResumeRef.current = resumePrint ?? null;
       returnToLabelModalRef.current = true;
+      setPreservePrinterErrorOnOpen(preserveError);
       setLabelModalVisible(false);
 
       const delayMs = Platform.OS === "ios" ? 250 : 0;
@@ -1192,6 +1216,7 @@ export default function OrderDetail() {
     clearModalTransitionTimer();
     pendingLabelResumeRef.current = null;
     returnToLabelModalRef.current = false;
+    setPreservePrinterErrorOnOpen(false);
     setPrinterModalVisible(true);
   }, [clearModalTransitionTimer]);
 
@@ -1201,6 +1226,7 @@ export default function OrderDetail() {
     const shouldReopenLabel = returnToLabelModalRef.current;
     returnToLabelModalRef.current = false;
     setPrinterModalVisible(false);
+    setPreservePrinterErrorOnOpen(false);
 
     if (!shouldReopenLabel) return;
 
@@ -1224,6 +1250,7 @@ export default function OrderDetail() {
     const shouldReopenLabel = returnToLabelModalRef.current;
     returnToLabelModalRef.current = false;
     setPrinterModalVisible(false);
+    setPreservePrinterErrorOnOpen(false);
 
     const reopenAndResume = () => {
       if (!isMountedRef.current) return;
@@ -1364,6 +1391,7 @@ export default function OrderDetail() {
       if (!order || isPrintingLabelRef.current) return;
 
       const totalLabels = getResolvedLabelCount();
+      setLabelsPerSheet(String(totalLabels));
       const targetIndex = Math.min(
         totalLabels,
         Math.max(1, labelIndex),
@@ -1468,12 +1496,12 @@ export default function OrderDetail() {
                 isReprint,
                 true,
               );
-            });
+            }, true);
             return;
           }
 
           setLabelPrintError(
-            printerErrorMessage ||
+            getThermalPrinterState().errorMessage ||
               "Gagal mencetak label ke printer Bluetooth. Pastikan printer menyala dan kertas terpasang.",
           );
           return;
@@ -1525,7 +1553,6 @@ export default function OrderDetail() {
       order,
       paperWidth,
       printReceipt,
-      printerErrorMessage,
       savedPrinter,
       triggerReprintFeedback,
     ],
@@ -2424,6 +2451,7 @@ Terima kasih! 🙏
         visible={printerModalVisible}
         onClose={handleClosePrinterModal}
         onConnected={handlePrinterConnected}
+        preserveErrorOnOpen={preservePrinterErrorOnOpen}
       />
     </Page>
   );

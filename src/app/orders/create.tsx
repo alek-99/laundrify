@@ -116,10 +116,14 @@ export default function CreateOrder() {
   const [createdSubscriptionId, setCreatedSubscriptionId] = useState<number | null>(null);
   const [successModalVisible, setSuccessModalVisible] = useState(false);
   const [printerModalVisible, setPrinterModalVisible] = useState(false);
+  const [preservePrinterErrorOnOpen, setPreservePrinterErrorOnOpen] =
+    useState(false);
+  const [receiptJustPrinted, setReceiptJustPrinted] = useState(false);
 
   const isMountedRef = useRef(true);
   const pendingResumePrintRef = useRef<(() => void) | null>(null);
   const modalTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const receiptFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const originalCustomerId = useRef<number | null>(null);
   const [hasExistingQuotaUsage, setHasExistingQuotaUsage] = useState(false);
@@ -131,20 +135,46 @@ export default function CreateOrder() {
     }
   }, []);
 
+  const clearReceiptFeedbackTimer = useCallback(() => {
+    if (receiptFeedbackTimerRef.current !== null) {
+      clearTimeout(receiptFeedbackTimerRef.current);
+      receiptFeedbackTimerRef.current = null;
+    }
+  }, []);
+
+  // Feedback "Tercetak ✓" disimpan di parent agar tetap tampil walau PrintButton
+  // di dalam <Modal> sukses sempat unmount/remount saat handoff ke PrinterSelectorModal.
+  const triggerReceiptPrintedFeedback = useCallback(() => {
+    clearReceiptFeedbackTimer();
+    if (!isMountedRef.current) return;
+    setReceiptJustPrinted(true);
+    receiptFeedbackTimerRef.current = setTimeout(() => {
+      receiptFeedbackTimerRef.current = null;
+      if (isMountedRef.current) {
+        setReceiptJustPrinted(false);
+      }
+    }, 2000);
+  }, [clearReceiptFeedbackTimer]);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       pendingResumePrintRef.current = null;
       clearModalTransitionTimer();
+      clearReceiptFeedbackTimer();
     };
-  }, [clearModalTransitionTimer]);
+  }, [clearModalTransitionTimer, clearReceiptFeedbackTimer]);
 
   const handleRequirePrinterSelection = useCallback(
-    (resumePrint: () => void) => {
+    (
+      resumePrint: () => void,
+      options?: { preserveErrorOnOpen?: boolean },
+    ) => {
       if (!isMountedRef.current) return;
       clearModalTransitionTimer();
       pendingResumePrintRef.current = resumePrint;
+      setPreservePrinterErrorOnOpen(Boolean(options?.preserveErrorOnOpen));
       setSuccessModalVisible(false);
 
       const delayMs = Platform.OS === "ios" ? 250 : 0;
@@ -166,6 +196,7 @@ export default function CreateOrder() {
     clearModalTransitionTimer();
     pendingResumePrintRef.current = null;
     setPrinterModalVisible(false);
+    setPreservePrinterErrorOnOpen(false);
 
     if (!savedOrder) return;
 
@@ -187,6 +218,7 @@ export default function CreateOrder() {
     const resume = pendingResumePrintRef.current;
     pendingResumePrintRef.current = null;
     setPrinterModalVisible(false);
+    setPreservePrinterErrorOnOpen(false);
 
     const reopenAndResume = () => {
       if (!isMountedRef.current) return;
@@ -209,10 +241,13 @@ export default function CreateOrder() {
 
   const handleDismissSuccessModal = useCallback(() => {
     clearModalTransitionTimer();
+    clearReceiptFeedbackTimer();
     pendingResumePrintRef.current = null;
+    setReceiptJustPrinted(false);
+    setPreservePrinterErrorOnOpen(false);
     setSuccessModalVisible(false);
     router.replace("/orders");
-  }, [clearModalTransitionTimer]);
+  }, [clearModalTransitionTimer, clearReceiptFeedbackTimer]);
 
   // Muat layanan & paket member
   useFocusEffect(
@@ -597,6 +632,8 @@ export default function CreateOrder() {
       });
 
       const fullOrder = await getOrderById(created.id);
+      clearReceiptFeedbackTimer();
+      setReceiptJustPrinted(false);
       setSavedOrder(fullOrder);
       setCreatedSubscriptionId(created.created_subscription_id ?? null);
       setSuccessModalVisible(true);
@@ -1106,6 +1143,7 @@ export default function CreateOrder() {
               <PrintButton
                 label="CETAK STRUK"
                 disableInternalModal
+                externalJustPrinted={receiptJustPrinted}
                 onRequirePrinterSelection={handleRequirePrinterSelection}
                 buildReceipt={async () => {
                   if (!savedOrder) throw new Error("Data pesanan belum tersedia.");
@@ -1116,6 +1154,7 @@ export default function CreateOrder() {
                   await PrintService.printReceipt(savedOrder);
                 }}
                 onPrintSuccess={(source) => {
+                  triggerReceiptPrintedFeedback();
                   if (source === "thermal" && savedOrder?.id) {
                     void PrintService.recordReceiptPrintLog(savedOrder.id);
                   }
@@ -1156,6 +1195,7 @@ export default function CreateOrder() {
         visible={printerModalVisible}
         onClose={handleClosePrinterModal}
         onConnected={handlePrinterConnected}
+        preserveErrorOnOpen={preservePrinterErrorOnOpen}
       />
     </Page>
   );

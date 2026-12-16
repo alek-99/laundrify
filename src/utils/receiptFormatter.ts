@@ -90,20 +90,45 @@ export interface EscPosEncodeOptions {
 
 /**
  * Membersihkan karakter yang bisa merusak parser tag `<...>` milik EPToolkit
- * atau tidak didukung halaman karakter ASCII printer thermal 58mm.
+ * dan melakukan NFKD ASCII-folding sehingga `.length` hasil sanitasi selalu
+ * identik dengan jumlah byte ASCII yang dikirim ke printer thermal 58mm/88mm.
  */
 export function sanitizeThermalText(
   value: string | number | null | undefined,
 ): string {
   if (value === null || value === undefined) return "";
-  return String(value)
+  const folded = String(value)
     .replace(/[<>]/g, "")
     .replace(/[×]/g, "x")
     .replace(/[–—]/g, "-")
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/[•·]/g, "-")
+    .replace(/[✓✔]/g, "v")
+    .replace(/\u00a0/g, " ")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\u2044/g, "/");
+
+  let ascii = "";
+  for (let i = 0; i < folded.length; i++) {
+    const code = folded.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      ascii += " ";
+    } else if (code >= 0x20 && code <= 0x7e) {
+      ascii += folded[i];
+    } else {
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < folded.length) {
+        const next = folded.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i++;
+        }
+      }
+      ascii += "?";
+    }
+  }
+
+  return ascii.replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -191,20 +216,62 @@ export function wrapText(text: string, maxWidth: number): string[] {
 }
 
 /**
- * Baris 2 kolom: label rata kiri, nilai rata kanan dalam 32 karakter.
+ * Baris 2 kolom: label rata kiri, nilai rata kanan dan dijamin tidak melebihi `width` karakter.
  */
 export function keyValueRow(
   label: string,
   value: string,
   width = RECEIPT_WIDTH,
 ): string {
+  const safeWidth = Math.max(1, Math.floor(Number.isFinite(width) ? width : RECEIPT_WIDTH));
   const safeLabel = sanitizeThermalText(label);
   const safeValue = sanitizeThermalText(value);
+
+  if (safeWidth <= 2) {
+    return truncateText(`${safeLabel} ${safeValue}`, safeWidth);
+  }
+  if (!safeLabel) {
+    return truncateText(safeValue, safeWidth).padStart(safeWidth, " ");
+  }
+  if (!safeValue) {
+    return truncateText(safeLabel, safeWidth);
+  }
+
   const minGap = 1;
-  const maxLabelLen = Math.max(1, width - safeValue.length - minGap);
-  const fittedLabel = truncateText(safeLabel, maxLabelLen);
-  const spaces = Math.max(minGap, width - fittedLabel.length - safeValue.length);
-  return `${fittedLabel}${" ".repeat(spaces)}${safeValue}`;
+  if (safeLabel.length + minGap + safeValue.length <= safeWidth) {
+    const spaces = safeWidth - safeLabel.length - safeValue.length;
+    return `${safeLabel}${" ".repeat(spaces)}${safeValue}`;
+  }
+
+  let fittedLabel: string;
+  let fittedValue: string;
+
+  if (safeValue.length <= Math.floor((safeWidth - minGap) * 0.6)) {
+    // Nilai relatif pendek (mis. nominal rupiah/tanggal): pertahankan nilai penuh, potong label
+    fittedValue = safeValue;
+    fittedLabel = truncateText(
+      safeLabel,
+      Math.max(1, safeWidth - fittedValue.length - minGap),
+    );
+  } else if (safeLabel.length <= Math.floor((safeWidth - minGap) * 0.45)) {
+    // Label pendek (mis. "Pelanggan", "No. Order"): pertahankan label penuh, potong nilai
+    fittedLabel = safeLabel;
+    fittedValue = truncateText(
+      safeValue,
+      Math.max(1, safeWidth - fittedLabel.length - minGap),
+    );
+  } else {
+    // Keduanya panjang: alokasikan ~40% untuk label dan sisanya untuk nilai
+    const maxLabelLen = Math.max(1, Math.floor((safeWidth - minGap) * 0.4));
+    fittedLabel = truncateText(safeLabel, maxLabelLen);
+    fittedValue = truncateText(
+      safeValue,
+      Math.max(1, safeWidth - fittedLabel.length - minGap),
+    );
+  }
+
+  const spaces = Math.max(minGap, safeWidth - fittedLabel.length - fittedValue.length);
+  return `${fittedLabel}${" ".repeat(spaces)}${fittedValue}`;
 }
 
 /**
@@ -228,13 +295,21 @@ export function formatStoreHeader(
   }
 
   if (storeAddress) {
-    for (const addrLine of wrapText(storeAddress, RECEIPT_WIDTH)) {
-      lines.push(`<C>${addrLine}</C>`);
+    const cleanAddress = sanitizeThermalText(storeAddress);
+    if (cleanAddress) {
+      for (const addrLine of wrapText(cleanAddress, RECEIPT_WIDTH)) {
+        lines.push(`<C>${addrLine}</C>`);
+      }
     }
   }
 
   if (storePhone) {
-    lines.push(`<C>Telp: ${sanitizeThermalText(storePhone)}</C>`);
+    const cleanPhone = sanitizeThermalText(storePhone);
+    if (cleanPhone) {
+      for (const phoneLine of wrapText(`Telp: ${cleanPhone}`, RECEIPT_WIDTH)) {
+        lines.push(`<C>${phoneLine}</C>`);
+      }
+    }
   }
 
   return lines.join("\n");
@@ -248,49 +323,70 @@ export function formatItemRow(
   item: ReceiptItemInput,
   mode: "wrap" | "truncate" = "wrap",
 ): string {
-  const qtyText = formatCompactQty(item.quantity, item.unit);
+  const safeQty = Number.isFinite(item.quantity) ? item.quantity : 0;
+  const qtyText = formatCompactQty(safeQty, item.unit);
   const subtotalText = formatRupiah(item.subtotal);
 
   // Alokasi dinamis jika angka subtotal > 9 karakter (mis. jutaan dengan titik)
   const subtotalWidth = Math.max(ITEM_SUBTOTAL_COL_WIDTH, subtotalText.length);
   const qtyWidth = Math.max(ITEM_QTY_COL_WIDTH, qtyText.length);
-  const nameWidth = Math.max(
-    8,
-    RECEIPT_WIDTH - qtyWidth - subtotalWidth - 2,
-  );
+  const availableNameWidth = RECEIPT_WIDTH - qtyWidth - subtotalWidth - 2;
 
-  const nameLines =
-    mode === "truncate"
-      ? [truncateText(item.name, nameWidth)]
-      : wrapText(item.name, nameWidth);
+  const outputLines: string[] = [];
 
-  const firstLine = [
-    nameLines[0].padEnd(nameWidth, " "),
-    qtyText.padStart(qtyWidth, " "),
-    subtotalText.padStart(subtotalWidth, " "),
-  ].join(" ");
+  if (availableNameWidth >= 6) {
+    const nameWidth = availableNameWidth;
+    const nameLines =
+      mode === "truncate"
+        ? [truncateText(item.name, nameWidth)]
+        : wrapText(item.name, nameWidth);
 
-  const outputLines = [firstLine];
+    const firstLine = [
+      nameLines[0].padEnd(nameWidth, " "),
+      qtyText.padStart(qtyWidth, " "),
+      subtotalText.padStart(subtotalWidth, " "),
+    ].join(" ");
 
-  // Baris lanjutan nama item yang panjang tetap rata kiri tanpa mengganggu kolom kanan
-  for (let i = 1; i < nameLines.length; i++) {
-    outputLines.push(nameLines[i]);
+    outputLines.push(firstLine);
+
+    // Baris lanjutan nama item yang panjang tetap rata kiri tanpa mengganggu kolom kanan
+    for (let i = 1; i < nameLines.length; i++) {
+      outputLines.push(nameLines[i]);
+    }
+  } else {
+    // Jika kombinasi qty + subtotal sangat panjang, cetak nama penuh di atas lalu qty & subtotal di baris berikutnya
+    const nameLines =
+      mode === "truncate"
+        ? [truncateText(item.name, RECEIPT_WIDTH)]
+        : wrapText(item.name, RECEIPT_WIDTH);
+    outputLines.push(...nameLines);
+    outputLines.push(keyValueRow(qtyText, subtotalText, RECEIPT_WIDTH));
   }
 
   // Baris keterangan tambahan (harga satuan atau badge kuota member)
   const detailParts: string[] = [];
-  if (typeof item.unitPrice === "number" && item.unitPrice > 0) {
+  if (
+    typeof item.unitPrice === "number" &&
+    Number.isFinite(item.unitPrice) &&
+    item.unitPrice > 0
+  ) {
+    const qtyDisplay = Number.isInteger(safeQty)
+      ? String(safeQty)
+      : Number(safeQty.toFixed(2)).toString();
     const unitLabel = item.unit ? ` ${sanitizeThermalText(item.unit)}` : "";
     detailParts.push(
-      `${item.quantity}${unitLabel} x ${formatRupiah(item.unitPrice)}`,
+      `${qtyDisplay}${unitLabel} x ${formatRupiah(item.unitPrice)}`,
     );
   }
   if (item.badge) {
-    detailParts.push(`[${sanitizeThermalText(item.badge)}]`);
+    const cleanBadge = sanitizeThermalText(item.badge);
+    if (cleanBadge) {
+      detailParts.push(`[${cleanBadge}]`);
+    }
   }
   if (detailParts.length > 0) {
-    for (const subLine of wrapText(`  ${detailParts.join(" ")}`, RECEIPT_WIDTH)) {
-      outputLines.push(`  ${subLine.trimStart()}`.slice(0, RECEIPT_WIDTH));
+    for (const subLine of wrapText(detailParts.join(" "), RECEIPT_WIDTH - 2)) {
+      outputLines.push(`  ${subLine}`);
     }
   }
 
@@ -348,7 +444,8 @@ export function formatPaymentSummary(summary: ReceiptPaymentSummary): string {
  * Paper feed di akhir struk agar kertas melewati cutter dan mudah disobek kasir.
  */
 export function paperFeed(lines = 3): string {
-  return "\n".repeat(Math.max(1, lines));
+  const safeLines = Number.isFinite(lines) ? Math.max(0, Math.floor(lines)) : 3;
+  return "\n".repeat(safeLines);
 }
 
 const BASE64_ALPHABET =
@@ -415,8 +512,10 @@ function encodeAsciiBytes(text: string): number[] {
     .replace(/[‘’]/g, "'")
     .replace(/[•·]/g, "-")
     .replace(/[✓✔]/g, "v")
+    .replace(/\u00a0/g, " ")
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "");
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\u2044/g, "/");
 
   const out: number[] = [];
   for (let i = 0; i < normalized.length; i++) {
@@ -426,6 +525,12 @@ function encodeAsciiBytes(text: string): number[] {
     } else if (code >= 0x20 && code <= 0x7e) {
       out.push(code);
     } else {
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < normalized.length) {
+        const next = normalized.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i++;
+        }
+      }
       out.push(0x3f); // '?'
     }
   }
@@ -433,8 +538,50 @@ function encodeAsciiBytes(text: string): number[] {
 }
 
 /**
+ * Mengonversi string menjadi byte UTF-8 murni (memakai TextEncoder jika tersedia,
+ * dengan fallback manual agar kompatibel penuh di Hermes/React Native).
+ */
+function encodeUtf8Bytes(text: string): number[] {
+  if (typeof TextEncoder !== "undefined") {
+    return Array.from(new TextEncoder().encode(text));
+  }
+
+  const bytes: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    let codePoint = text.charCodeAt(i);
+    if (codePoint >= 0xd800 && codePoint <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + (low - 0xdc00);
+        i++;
+      }
+    }
+
+    if (codePoint <= 0x7f) {
+      bytes.push(codePoint);
+    } else if (codePoint <= 0x7ff) {
+      bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+    } else if (codePoint <= 0xffff) {
+      bytes.push(
+        0xe0 | (codePoint >> 12),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    } else {
+      bytes.push(
+        0xf0 | (codePoint >> 18),
+        0x80 | ((codePoint >> 12) & 0x3f),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    }
+  }
+  return bytes;
+}
+
+/**
  * Membangun byte mentah ESC/POS untuk mencetak QR Code secara native di printer 58mm
- * menggunakan standar perintah GS ( k (Model 2, Error Correction M).
+ * menggunakan standar perintah GS ( k (Model 2, Error Correction M) dengan payload UTF-8.
  */
 function buildEscPosQrCodeBytes(
   content: string,
@@ -443,7 +590,7 @@ function buildEscPosQrCodeBytes(
   const clean = content.trim();
   if (!clean) return undefined;
 
-  const dataBytes = encodeAsciiBytes(clean);
+  const dataBytes = encodeUtf8Bytes(clean);
   if (dataBytes.length === 0) return undefined;
 
   const storeLen = dataBytes.length + 3;
@@ -698,13 +845,23 @@ export function encodeEscPosReceiptBase64(
     bytes.push(...qrBytes);
   }
 
+  const explicitFeedLines =
+    typeof input !== "string" &&
+    !("text" in input) &&
+    typeof input.feedLines === "number" &&
+    Number.isFinite(input.feedLines)
+      ? Math.min(8, Math.max(0, Math.floor(input.feedLines)))
+      : undefined;
+
   // Paper feed sebelum cut agar kertas melewati tear-bar / auto-cutter
   const feedCount =
-    trailingFeedCount > 0
-      ? Math.min(trailingFeedCount, 8)
-      : options?.tailingLine === false
-        ? 0
-        : 3;
+    explicitFeedLines !== undefined
+      ? explicitFeedLines
+      : trailingFeedCount > 0
+        ? Math.min(trailingFeedCount, 8)
+        : options?.tailingLine === false
+          ? 0
+          : 3;
   for (let i = 0; i < feedCount; i++) {
     bytes.push(0x0a);
   }
@@ -737,8 +894,13 @@ export function formatReceipt(payload: ReceiptPayload): FormattedReceipt {
   sections.push(divider("="));
 
   if (payload.title) {
-    sections.push(`<C>${sanitizeThermalText(payload.title).toUpperCase()}</C>`);
-    sections.push(divider("-"));
+    const cleanTitle = sanitizeThermalText(payload.title).toUpperCase();
+    if (cleanTitle) {
+      for (const titleLine of wrapText(cleanTitle, RECEIPT_WIDTH)) {
+        sections.push(`<C>${titleLine}</C>`);
+      }
+      sections.push(divider("-"));
+    }
   }
 
   // 2. Metadata Transaksi

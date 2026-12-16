@@ -30,7 +30,7 @@ function rupiah(amount: number): string {
 export type ThermalPaperWidth = 58 | 88;
 
 export interface PrintLabelOptions {
-  labelsPerSheet?: number; // 2 atau 3 label per 1 kertas
+  labelsPerSheet?: number; // 1 sampai 20 label (dipaginasi maks 3 label per lembar)
   paperWidth?: ThermalPaperWidth;
   paperWidthMm?: ThermalPaperWidth;
   autoPaperSize?: boolean;
@@ -351,11 +351,16 @@ export class PrintService {
     const is58mm = paperWidth === 58;
     const printableWidth = is58mm ? "54mm" : "84mm";
 
-    // Batasi 2 atau 3 label dalam 1 kertas untuk menghemat kertas thermal
-    const labelsPerSheet = Math.min(
-      3,
-      Math.max(2, Number(options?.labelsPerSheet ?? copies) || 3),
+    // Mendukung 1..20 label, dipaginasi maksimal 3 label per halaman kertas thermal
+    const rawCount = Number(options?.labelsPerSheet ?? copies);
+    const totalLabels = Math.min(
+      20,
+      Math.max(
+        1,
+        Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 1,
+      ),
     );
+    const MAX_LABELS_PER_PAGE = 3;
 
     const orderDateStr = order.order_date
       ? new Date(order.order_date).toLocaleDateString("id-ID", {
@@ -389,47 +394,59 @@ export class PrintService {
         </div>
       `;
 
-    let labelsHTML = "";
+    let sheetsHTML = "";
 
-    for (let i = 1; i <= labelsPerSheet; i++) {
-      labelsHTML += `
-        <div class="label-box">
-          <div class="label-header">
-            <div class="brand-wrap">
-              ${logoHTML}
-              <div>
-                <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
-                ${!is58mm ? `<div class="tagline">${escapeHTML(laundryTagline)}</div>` : ""}
+    for (let start = 1; start <= totalLabels; start += MAX_LABELS_PER_PAGE) {
+      const end = Math.min(totalLabels, start + MAX_LABELS_PER_PAGE - 1);
+      const isLastSheet = end === totalLabels;
+      let sheetLabelsHTML = "";
+
+      for (let i = start; i <= end; i++) {
+        sheetLabelsHTML += `
+          <div class="label-box">
+            <div class="label-header">
+              <div class="brand-wrap">
+                ${logoHTML}
+                <div>
+                  <div class="brand">${escapeHTML(laundryName.toUpperCase())}</div>
+                  ${!is58mm ? `<div class="tagline">${escapeHTML(laundryTagline)}</div>` : ""}
+                </div>
               </div>
+              <span class="badge">${i}/${totalLabels}</span>
             </div>
-            <span class="badge">${i}/${labelsPerSheet}</span>
-          </div>
 
-          <div class="line">
-            <span class="key">Nama:</span>
-            <span class="customer-name">${escapeHTML(order.customer_name || "Pelanggan umum")}</span>
-          </div>
+            <div class="line">
+              <span class="key">Nama:</span>
+              <span class="customer-name">${escapeHTML(order.customer_name || "Pelanggan umum")}</span>
+            </div>
 
-          <div class="line meta-row">
-            <span><span class="key">Order ID:</span> <b>${escapeHTML(order.order_number)}</b></span>
-            <span>${escapeHTML(orderDateStr)}</span>
-          </div>
+            <div class="line meta-row">
+              <span><span class="key">Order ID:</span> <b>${escapeHTML(order.order_number)}</b></span>
+              <span>${escapeHTML(orderDateStr)}</span>
+            </div>
 
-          <div class="line details">
-            <span class="key">Ket:</span> ${escapeHTML(itemsSummary)}
-            ${order.notes ? ` · <i>(${escapeHTML(order.notes)})</i>` : ""}
-          </div>
+            <div class="line details">
+              <span class="key">Ket:</span> ${escapeHTML(itemsSummary)}
+              ${order.notes ? ` · <i>(${escapeHTML(order.notes)})</i>` : ""}
+            </div>
 
-          <div class="label-footer">
-            <span><span class="key">Telpon:</span> ${escapeHTML(order.customer_phone || "-")}</span>
-            <span class="pay-status">${escapeHTML(statusBayarText)}</span>
+            <div class="label-footer">
+              <span><span class="key">Telpon:</span> ${escapeHTML(order.customer_phone || "-")}</span>
+              <span class="pay-status">${escapeHTML(statusBayarText)}</span>
+            </div>
           </div>
+          ${
+            i < end
+              ? `<div class="cut-line"><span>✂ POTONG DI SINI</span></div>`
+              : ""
+          }
+        `;
+      }
+
+      sheetsHTML += `
+        <div class="sheet-wrapper${isLastSheet ? "" : " sheet-break"}">
+          ${sheetLabelsHTML}
         </div>
-        ${
-          i < labelsPerSheet
-            ? `<div class="cut-line"><span>✂ POTONG DI SINI</span></div>`
-            : ""
-        }
       `;
     }
 
@@ -456,6 +473,11 @@ export class PrintService {
           .sheet-wrapper {
             width: 100%;
             page-break-inside: avoid;
+            break-inside: avoid;
+          }
+          .sheet-break {
+            page-break-after: always;
+            break-after: page;
           }
           .label-box {
             width: 100%;
@@ -570,9 +592,7 @@ export class PrintService {
         </style>
       </head>
       <body>
-        <div class="sheet-wrapper">
-          ${labelsHTML}
-        </div>
+        ${sheetsHTML}
       </body>
       </html>
     `;
@@ -583,10 +603,14 @@ export class PrintService {
     copies: number,
     options?: PrintLabelOptions,
   ): Promise<void> {
-    // 2 atau 3 label dalam 1 lembar kertas untuk menghemat kertas thermal
-    const validLabelsPerSheet = Math.min(
-      3,
-      Math.max(2, Number(options?.labelsPerSheet ?? copies) || 3),
+    // Mendukung 1..20 label sesuai pilihan UI (dipaginasi maks 3 label per halaman kertas)
+    const rawCount = Number(options?.labelsPerSheet ?? copies);
+    const validLabelCount = Math.min(
+      20,
+      Math.max(
+        1,
+        Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 1,
+      ),
     );
 
     const settings = await getAllSettings();
@@ -599,11 +623,11 @@ export class PrintService {
 
     const html = PrintService.generateLabelHTML(
       order,
-      validLabelsPerSheet,
+      validLabelCount,
       settingsMap,
       {
         ...options,
-        labelsPerSheet: validLabelsPerSheet,
+        labelsPerSheet: validLabelCount,
       },
     );
 
@@ -615,7 +639,7 @@ export class PrintService {
       await db.runAsync(
         `INSERT INTO print_logs (print_type, order_id, copies) VALUES ('label', ?, ?)`,
         order.id,
-        validLabelsPerSheet,
+        validLabelCount,
       );
     } catch (e) {
       console.warn("Gagal mencatat print_logs label:", e);

@@ -12,6 +12,7 @@ import {
 } from "react-native";
 
 import {
+  getThermalPrinterState,
   useThermalPrinter,
   type ThermalPrinterDevice,
 } from "@/hooks/useThermalPrinter";
@@ -106,7 +107,12 @@ export interface PrintButtonProps {
   /** Nonaktifkan modal internal jika PrintButton berada di dalam <Modal> lain (hindari nested Modal) */
   disableInternalModal?: boolean;
   /** Dipanggil saat pengguna perlu memilih printer ketika modal internal dinonaktifkan */
-  onRequirePrinterSelection?: (resumePrint: () => void) => void;
+  onRequirePrinterSelection?: (
+    resumePrint: () => void,
+    options?: { preserveErrorOnOpen?: boolean },
+  ) => void;
+  /** Status tercetak dari parent agar feedback "Tercetak ✓" tetap tampil meski modal sempat unmount/remount */
+  externalJustPrinted?: boolean;
   onPrintSuccess?: (source: "thermal" | "fallback") => void;
   onPrintError?: (message: string) => void;
   disabled?: boolean;
@@ -129,6 +135,7 @@ export function PrintButton({
   onFallbackHtmlPrint,
   disableInternalModal = false,
   onRequirePrinterSelection,
+  externalJustPrinted = false,
   onPrintSuccess,
   onPrintError,
   disabled = false,
@@ -138,19 +145,26 @@ export function PrintButton({
     connectedPrinter,
     savedPrinter,
     isConnecting,
+    isCheckingConnection,
     isPrinting,
     isNativeSupported,
-    errorMessage,
     printReceipt,
   } = useThermalPrinter();
 
   const [modalVisible, setModalVisible] = useState(false);
+  const [preserveErrorOnModalOpen, setPreserveErrorOnModalOpen] =
+    useState(false);
   const [justPrinted, setJustPrinted] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
+  const isExecutingRef = useRef(false);
   const pendingPrintRef = useRef(false);
   const isMountedRef = useRef(true);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const executePrintRef = useRef<
-    (options?: { fromExternalResume?: boolean }) => Promise<void>
+    (options?: {
+      fromExternalResume?: boolean;
+      fromResume?: boolean;
+    }) => Promise<void>
   >(async () => {});
 
   const clearFeedbackTimer = useCallback(() => {
@@ -176,38 +190,55 @@ export function PrintButton({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      isExecutingRef.current = false;
       pendingPrintRef.current = false;
       clearFeedbackTimer();
     };
   }, [clearFeedbackTimer]);
 
   const requestPrinterSelection = useCallback(
-    (shouldAutoPrint: boolean) => {
+    (shouldAutoPrint: boolean, preserveError = false) => {
       if (disableInternalModal) {
         if (onRequirePrinterSelection) {
           const resumePrint = shouldAutoPrint
             ? () => {
-                void executePrintRef.current({ fromExternalResume: true });
+                void executePrintRef.current({
+                  fromExternalResume: true,
+                  fromResume: true,
+                });
               }
             : () => {};
-          onRequirePrinterSelection(resumePrint);
+          onRequirePrinterSelection(resumePrint, {
+            preserveErrorOnOpen: preserveError,
+          });
         }
         return;
       }
 
       pendingPrintRef.current = shouldAutoPrint;
+      setPreserveErrorOnModalOpen(preserveError);
       setModalVisible(true);
     },
     [disableInternalModal, onRequirePrinterSelection],
   );
 
   const executePrint = useCallback(
-    async (options?: { fromExternalResume?: boolean }) => {
+    async (options?: {
+      fromExternalResume?: boolean;
+      fromResume?: boolean;
+    }) => {
+      if (isExecutingRef.current) return;
+      isExecutingRef.current = true;
+
       const fromExternalResume = options?.fromExternalResume === true;
+      const fromResume = fromExternalResume || options?.fromResume === true;
+
       clearFeedbackTimer();
       if (isMountedRef.current) {
+        setIsPreparing(true);
         setJustPrinted(false);
       }
+
       try {
         const payload = buildReceipt ? await buildReceipt() : receipt;
         if (!isMountedRef.current && !fromExternalResume) return;
@@ -230,8 +261,9 @@ export function PrintButton({
           return;
         }
 
-        if (fromExternalResume) {
+        if (fromResume) {
           const msg =
+            getThermalPrinterState().errorMessage ||
             "Gagal mencetak struk ke printer Bluetooth. Pastikan printer menyala dan coba lagi.";
           onPrintError?.(msg);
           Alert.alert("Gagal Mencetak Struk", msg);
@@ -239,13 +271,19 @@ export function PrintButton({
         }
 
         // Jika gagal karena belum ada printer atau reconnect gagal, buka modal pilih printer
-        requestPrinterSelection(true);
+        // sambil mempertahankan pesan error agar kasir dapat membaca penyebab kegagalan.
+        requestPrinterSelection(true, true);
       } catch (err) {
         if (!isMountedRef.current && !fromExternalResume) return;
         const msg =
           err instanceof Error ? err.message : "Gagal menyiapkan data struk.";
         onPrintError?.(msg);
         Alert.alert("Gagal Mencetak Struk", msg);
+      } finally {
+        isExecutingRef.current = false;
+        if (isMountedRef.current) {
+          setIsPreparing(false);
+        }
       }
     },
     [
@@ -265,10 +303,21 @@ export function PrintButton({
   }, [executePrint]);
 
   const handlePress = useCallback(async () => {
-    if (disabled || isPrinting || isConnecting) return;
+    if (
+      disabled ||
+      isExecutingRef.current ||
+      isPreparing ||
+      isPrinting ||
+      isConnecting ||
+      isCheckingConnection
+    ) {
+      return;
+    }
 
     // Jika berjalan di Expo Go / Web dan ada fallback HTML print (expo-print), gunakan fallback
     if (!isNativeSupported && onFallbackHtmlPrint) {
+      isExecutingRef.current = true;
+      setIsPreparing(true);
       clearFeedbackTimer();
       setJustPrinted(false);
       try {
@@ -283,6 +332,11 @@ export function PrintButton({
           err instanceof Error ? err.message : "Printer tidak siap.";
         onPrintError?.(msg);
         Alert.alert("Gagal Mencetak Struk", msg);
+      } finally {
+        isExecutingRef.current = false;
+        if (isMountedRef.current) {
+          setIsPreparing(false);
+        }
       }
       return;
     }
@@ -294,11 +348,13 @@ export function PrintButton({
     }
 
     // Belum pernah terhubung ke printer mana pun -> buka modal lalu lanjut cetak otomatis
-    requestPrinterSelection(true);
+    requestPrinterSelection(true, false);
   }, [
     disabled,
+    isPreparing,
     isPrinting,
     isConnecting,
+    isCheckingConnection,
     isNativeSupported,
     onFallbackHtmlPrint,
     clearFeedbackTimer,
@@ -314,9 +370,10 @@ export function PrintButton({
   const handlePrinterConnected = useCallback(
     (_printer: ThermalPrinterDevice) => {
       setModalVisible(false);
+      setPreserveErrorOnModalOpen(false);
       if (pendingPrintRef.current) {
         pendingPrintRef.current = false;
-        void executePrint();
+        void executePrint({ fromResume: true });
       }
     },
     [executePrint],
@@ -325,19 +382,26 @@ export function PrintButton({
   const handleCloseModal = useCallback(() => {
     pendingPrintRef.current = false;
     setModalVisible(false);
-    if (errorMessage) {
-      onPrintError?.(errorMessage);
+    setPreserveErrorOnModalOpen(false);
+    const latestError = getThermalPrinterState().errorMessage;
+    if (latestError) {
+      onPrintError?.(latestError);
     }
-  }, [errorMessage, onPrintError]);
+  }, [onPrintError]);
 
-  const busy = isPrinting || isConnecting;
-  const showPrinted = justPrinted && !busy;
+  const busy =
+    isPreparing || isPrinting || isConnecting || isCheckingConnection;
+  const showPrinted = (justPrinted || externalJustPrinted) && !busy;
 
   return (
     <View style={[variant === "card" ? styles.cardWrapper : styles.wrapper, style]}>
       {showStatusBadge && variant !== "card" ? (
         <PrinterStatusBadge
-          onPress={() => requestPrinterSelection(false)}
+          onPress={
+            disabled || busy
+              ? undefined
+              : () => requestPrinterSelection(false, false)
+          }
           style={styles.badgeSpacing}
         />
       ) : null}
@@ -345,7 +409,11 @@ export function PrintButton({
       {variant === "card" ? (
         <Pressable
           onPress={() => void handlePress()}
-          onLongPress={() => requestPrinterSelection(false)}
+          onLongPress={
+            disabled || busy
+              ? undefined
+              : () => requestPrinterSelection(false, false)
+          }
           disabled={disabled || busy}
           style={({ pressed }) => [
             styles.actionCard,
@@ -378,9 +446,11 @@ export function PrintButton({
               ? "Mencetak..."
               : isConnecting
                 ? "Menyambung..."
-                : showPrinted
-                  ? "Tercetak ✓"
-                  : label}
+                : isPreparing
+                  ? "Menyiapkan..."
+                  : showPrinted
+                    ? "Tercetak ✓"
+                    : label}
           </Text>
           {showStatusBadge ? (
             <View style={styles.cardStatusRow}>
@@ -390,7 +460,7 @@ export function PrintButton({
                   {
                     backgroundColor: connectedPrinter
                       ? "#16A34A"
-                      : isConnecting
+                      : isConnecting || isCheckingConnection
                         ? "#D97706"
                         : "#DC2626",
                   },
@@ -427,9 +497,11 @@ export function PrintButton({
               ? "MENCETAK..."
               : isConnecting
                 ? "MENYAMBUNGKAN..."
-                : showPrinted
-                  ? "Tercetak ✓"
-                  : label}
+                : isPreparing
+                  ? "MENYIAPKAN..."
+                  : showPrinted
+                    ? "Tercetak ✓"
+                    : label}
           </Text>
         </Pressable>
       )}
@@ -440,6 +512,7 @@ export function PrintButton({
           onClose={handleCloseModal}
           onConnected={handlePrinterConnected}
           storeName={storeName}
+          preserveErrorOnOpen={preserveErrorOnModalOpen}
         />
       ) : null}
     </View>
