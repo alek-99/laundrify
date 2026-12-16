@@ -1,19 +1,17 @@
-import {
-  AlertCircle,
-  Award,
-  Check,
-  CheckCircle2,
-  Clock,
-  FileText,
-  Minus,
-  Plus,
-  Printer,
-  RefreshCw,
-  Send,
-  Tag,
-  Trash2,
-  User,
-} from "lucide-react-native";
+import AlertCircle from "lucide-react-native/icons/alert-circle";
+import Award from "lucide-react-native/icons/award";
+import Check from "lucide-react-native/icons/check";
+import CheckCircle2 from "lucide-react-native/icons/check-circle-2";
+import Clock from "lucide-react-native/icons/clock";
+import FileText from "lucide-react-native/icons/file-text";
+import Minus from "lucide-react-native/icons/minus";
+import Plus from "lucide-react-native/icons/plus";
+import Printer from "lucide-react-native/icons/printer";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import Send from "lucide-react-native/icons/send";
+import Tag from "lucide-react-native/icons/tag";
+import Trash2 from "lucide-react-native/icons/trash";
+import User from "lucide-react-native/icons/user";
 
 import {
   router,
@@ -43,11 +41,6 @@ import {
 } from "react-native";
 
 import {
-  ORDER_STATUS_BADGE,
-  ORDER_STATUS_LABELS,
-} from "../../constants/order.presentation";
-
-import {
   PrintButton,
   PrinterStatusBadge,
 } from "@/components/printer/PrintButton";
@@ -69,13 +62,10 @@ import { InvoiceService } from "../../services/invoice.service";
 import {
   deleteOrder,
   getOrderById,
-  updateOrderStatus,
 } from "../../services/order.service";
 
 import { PrintService } from "../../services/print.service";
 import { WhatsAppService } from "../../services/whatsapp.service";
-
-import type { OrderStatus } from "../../types/database";
 
 // =====================================================
 // CONFIGURATION
@@ -104,19 +94,6 @@ const MAX_LABEL_COUNT = 20;
 
 // Pastikan path ini sesuai lokasi OrderDetail.tsx.
 const PREMIUM_LOGO_ASSET = require("@/assets/images/premiumlogo.png");
-
-const NEXT_STATUS: Record<string, OrderStatus | null> = {
-  received: "processing",
-  processing: "ready",
-  ready: "completed",
-  completed: null,
-};
-
-const NEXT_STATUS_LABEL: Record<string, string> = {
-  received: "Mulai Dikerjakan (Diproses) →",
-  processing: "Cucian Selesai (Siap Diambil) →",
-  ready: "Serahkan ke Pelanggan (Selesai) ✓",
-};
 
 // =====================================================
 // REUSABLE LABEL COMPONENTS
@@ -159,13 +136,10 @@ function LabelBrand({
   logoSubtext,
   paperWidth,
 }: LabelBrandProps) {
-  const [imageError, setImageError] = useState(false);
-
-  useEffect(() => {
-    setImageError(false);
-  }, [logoUri]);
+  const [failedLogoUri, setFailedLogoUri] = useState<string | null>(null);
 
   const remoteLogo = logoUri?.trim();
+  const imageError = Boolean(remoteLogo) && failedLogoUri === remoteLogo;
 
   const imageSource =
     remoteLogo && !imageError
@@ -183,7 +157,11 @@ function LabelBrand({
             : s.labelLogo88,
         ]}
         resizeMode="contain"
-        onError={() => setImageError(true)}
+        onError={() => {
+          if (remoteLogo) {
+            setFailedLogoUri(remoteLogo);
+          }
+        }}
       />
 
       <View style={s.labelBrandText}>
@@ -351,9 +329,6 @@ function SheetLabelItem({
   );
 }
 
-// =====================================================
-// PRINT LABEL MODAL
-// =====================================================
 
 interface PrintLabelModalProps {
   visible: boolean;
@@ -1121,26 +1096,6 @@ export default function OrderDetail() {
   }, [clearModalTransitionTimer, clearReprintFeedbackTimer]);
 
   // ===================================================
-  // AUTO DETECT PAPER WIDTH
-  // ===================================================
-
-  useEffect(() => {
-    const detectedWidth = Number(
-      order?.paper_width ||
-        order?.printer_paper_width ||
-        order?.thermal_width ||
-        0,
-    );
-
-    if (
-      detectedWidth === 58 ||
-      detectedWidth === 88
-    ) {
-      setPaperWidth(detectedWidth);
-    }
-  }, [order]);
-
-  // ===================================================
   // LOAD ORDER
   // ===================================================
 
@@ -1161,8 +1116,28 @@ export default function OrderDetail() {
         Number(id),
       );
 
-      if (isMountedRef.current) {
-        setOrder(data);
+      if (!isMountedRef.current) return;
+      setOrder(data);
+
+      const widthMeta: {
+        id?: number;
+        paper_width?: unknown;
+        printer_paper_width?: unknown;
+        thermal_width?: unknown;
+      } | null = data;
+
+      const detectedWidth = Number(
+        widthMeta?.paper_width ||
+          widthMeta?.printer_paper_width ||
+          widthMeta?.thermal_width ||
+          0,
+      );
+
+      if (
+        detectedWidth === 58 ||
+        detectedWidth === 88
+      ) {
+        setPaperWidth(detectedWidth);
       }
     } catch (err: any) {
       if (isMountedRef.current) {
@@ -1342,6 +1317,8 @@ export default function OrderDetail() {
     [],
   );
 
+  const currentOrderId = order?.id ?? null;
+
   const handleCloseLabelModal = useCallback(async () => {
     if (isPrintingLabelRef.current || isPrintingLabel) return;
     clearReprintFeedbackTimer();
@@ -1351,7 +1328,7 @@ export default function OrderDetail() {
 
     const countToLog = printedCountRef.current;
     const shouldLogPartial =
-      Boolean(order?.id) &&
+      Boolean(currentOrderId) &&
       countToLog > 0 &&
       !hasLoggedLabelSessionRef.current;
 
@@ -1365,9 +1342,9 @@ export default function OrderDetail() {
     setLabelPrintError(null);
     setLabelModalVisible(false);
 
-    if (shouldLogPartial && order?.id) {
+    if (shouldLogPartial && currentOrderId) {
       await PrintService.recordLabelPrintLog(
-        order.id,
+        currentOrderId,
         countToLog,
       );
       if (isMountedRef.current) {
@@ -1377,9 +1354,9 @@ export default function OrderDetail() {
   }, [
     clearModalTransitionTimer,
     clearReprintFeedbackTimer,
+    currentOrderId,
     isPrintingLabel,
     load,
-    order?.id,
   ]);
 
   const printSingleThermalLabel = useCallback(
@@ -1677,69 +1654,6 @@ Terima kasih! 🙏
   };
 
   // ===================================================
-  // CHANGE ORDER STATUS
-  // ===================================================
-
-  const handleChangeStatus = async (
-    newStatus: OrderStatus,
-  ) => {
-    if (!order) return;
-
-    Alert.alert(
-      "Ubah Status Pesanan?",
-      `Status diubah menjadi "${
-        ORDER_STATUS_LABELS[newStatus] ||
-        newStatus
-      }".`,
-      [
-        {
-          text: "Batal",
-          style: "cancel",
-        },
-        {
-          text: "Ya, Ubah",
-          onPress: async () => {
-            try {
-              await updateOrderStatus(
-                order.id,
-                newStatus,
-              );
-
-              await load();
-
-              if (
-                newStatus === "ready" &&
-                order.customer_phone
-              ) {
-                Alert.alert(
-                  "Status Siap Diambil!",
-                  "Kirim pemberitahuan WhatsApp ke pelanggan sekarang?",
-                  [
-                    {
-                      text: "Nanti Saja",
-                      style: "cancel",
-                    },
-                    {
-                      text: "Kirim WhatsApp",
-                      onPress: () =>
-                        handleSendWAReady(),
-                    },
-                  ],
-                );
-              }
-            } catch (err: any) {
-              Alert.alert(
-                "Gagal ubah status",
-                err?.message || "Terjadi kesalahan.",
-              );
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  // ===================================================
   // DELETE ORDER
   // ===================================================
 
@@ -1825,18 +1739,9 @@ Terima kasih! 🙏
   // ORDER DATA
   // ===================================================
 
-  const badge =
-    ORDER_STATUS_BADGE[order.status] || {
-      bg: UI.inset,
-      text: UI.text,
-    };
-
   const isPaid =
     order.payment_status === "paid" ||
     Number(order.remaining) <= 0;
-
-  const nextStatus =
-    NEXT_STATUS[order.status];
 
   // ===================================================
   // RENDER
@@ -1860,27 +1765,6 @@ Terima kasih! 🙏
 
             <Text style={s.muted}>
               {order.order_date}
-            </Text>
-          </View>
-
-          <View
-            style={[
-              s.statusBadge,
-              {
-                backgroundColor: badge.bg,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                s.statusBadgeText,
-                {
-                  color: badge.text,
-                },
-              ]}
-            >
-              {ORDER_STATUS_LABELS[order.status] ||
-                order.status}
             </Text>
           </View>
         </View>
@@ -2070,79 +1954,6 @@ Terima kasih! 🙏
           </Pressable>
         </View>
       )}
-
-      {/* ============================================= */}
-      {/* ORDER STATUS */}
-      {/* ============================================= */}
-
-      <Text style={s.sectionHeader}>
-        STATUS PESANAN
-      </Text>
-
-      <View style={s.card}>
-        {nextStatus ? (
-          <Pressable
-            onPress={() =>
-              handleChangeStatus(nextStatus)
-            }
-            style={s.nextStatusBtn}
-          >
-            <Text style={s.nextStatusText}>
-              {NEXT_STATUS_LABEL[order.status]}
-            </Text>
-          </Pressable>
-        ) : (
-          <View style={s.doneBox}>
-            <Check
-              size={18}
-              color={UI.green}
-            />
-
-            <Text style={s.doneText}>
-              Pesanan ini sudah selesai sepenuhnya.
-            </Text>
-          </View>
-        )}
-
-        <View style={s.chipsRow}>
-          {(
-            [
-              "received",
-              "processing",
-              "ready",
-              "completed",
-            ] as OrderStatus[]
-          ).map((status) => {
-            const active =
-              order.status === status;
-
-            return (
-              <Pressable
-                key={status}
-                onPress={() =>
-                  handleChangeStatus(status)
-                }
-                disabled={active}
-                style={[
-                  s.chip,
-                  active && s.chipActive,
-                ]}
-              >
-                <Text
-                  style={[
-                    s.chipText,
-                    active && {
-                      color: UI.white,
-                    },
-                  ]}
-                >
-                  {ORDER_STATUS_LABELS[status]}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
 
       {/* ============================================= */}
       {/* ITEMS AND PAYMENT */}

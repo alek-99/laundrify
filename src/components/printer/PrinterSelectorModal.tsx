@@ -22,7 +22,6 @@ import {
 } from "react-native";
 
 import {
-  getThermalPrinterState,
   useThermalPrinter,
   type ThermalPrinterDevice,
 } from "@/hooks/useThermalPrinter";
@@ -79,7 +78,13 @@ export function PrinterSelectorModal({
     clearError,
   } = useThermalPrinter();
 
+  const [prevVisible, setPrevVisible] = useState(false);
   const [preservedError, setPreservedError] = useState<string | null>(null);
+
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    setPreservedError(visible && preserveErrorOnOpen ? errorMessage : null);
+  }
 
   const isMountedRef = useRef(true);
   const isVisibleRef = useRef(visible);
@@ -103,17 +108,12 @@ export function PrinterSelectorModal({
 
     if (visible && !wasVisible) {
       openSessionIdRef.current += 1;
-      if (preserveErrorOnOpen) {
-        // Simpan pesan kegagalan terakhir agar tidak hilang saat scan otomatis berjalan
-        setPreservedError(getThermalPrinterState().errorMessage);
-      } else {
-        setPreservedError(null);
+      if (!preserveErrorOnOpen) {
         clearError();
       }
       void scanPrinters();
     } else if (!visible && wasVisible) {
       openSessionIdRef.current += 1;
-      setPreservedError(null);
     }
   }, [visible, preserveErrorOnOpen, scanPrinters, clearError]);
 

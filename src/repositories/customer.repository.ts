@@ -41,8 +41,38 @@ export async function getCustomerById(id: number) {
 }
 
 /**
- * Cari pelanggan berdasarkan nomor telepon atau nama persis.
- * Jika belum ada, otomatis simpan ke tabel customers (Laundrify v2).
+ * Cek apakah pelanggan dengan nama (case-insensitive) DAN nomor HP persis sudah ada.
+ * Jika nama sama tetapi nomor berbeda, mengembalikan null (tetap valid sebagai pelanggan baru).
+ */
+export async function findDuplicateCustomerByNameAndPhone(
+  name: string,
+  phone?: string | null,
+  dbInstance?: any,
+): Promise<Customer | null> {
+  const trimmedName = name.trim();
+  const trimmedPhone = phone?.trim() || null;
+
+  if (!trimmedName || !trimmedPhone) {
+    return null;
+  }
+
+  const db = dbInstance ?? (await getDatabase());
+  const existing = await db.getFirstAsync(
+    `SELECT * FROM customers
+     WHERE deleted_at IS NULL
+       AND LOWER(TRIM(name)) = LOWER(?)
+       AND TRIM(COALESCE(phone, '')) = ?
+     LIMIT 1`,
+    trimmedName,
+    trimmedPhone,
+  );
+
+  return (existing as Customer) ?? null;
+}
+
+/**
+ * Cari pelanggan yang persis cocok (nama dan nomor), atau buat baru jika belum ada.
+ * Jika nama sama namun nomor berbeda, akan tetap dibuatkan pelanggan baru.
  */
 export async function findOrCreateCustomer(
   name: string,
@@ -57,23 +87,28 @@ export async function findOrCreateCustomer(
     throw new Error("Nama pelanggan wajib diisi");
   }
 
-  // 1. Cari berdasarkan no HP jika ada
+  // 1. Jika nomor diisi, hanya cocokkan bila nama DAN nomor sama persis
   if (trimmedPhone) {
-    const existingByPhone = await db.getFirstAsync(
-      `SELECT * FROM customers WHERE phone = ? AND deleted_at IS NULL LIMIT 1`,
+    const exactMatch = await findDuplicateCustomerByNameAndPhone(
+      trimmedName,
       trimmedPhone,
+      db,
     );
-    if (existingByPhone) return existingByPhone as Customer;
+    if (exactMatch) return exactMatch;
+  } else {
+    // 2. Jika nomor kosong, hanya cocokkan pelanggan tanpa nomor dengan nama yang sama
+    const existingWithoutPhone = await db.getFirstAsync(
+      `SELECT * FROM customers
+       WHERE deleted_at IS NULL
+         AND name = ? COLLATE NOCASE
+         AND (phone IS NULL OR TRIM(phone) = '')
+       LIMIT 1`,
+      trimmedName,
+    );
+    if (existingWithoutPhone) return existingWithoutPhone as Customer;
   }
 
-  // 2. Cari berdasarkan nama persis
-  const existingByName = await db.getFirstAsync(
-    `SELECT * FROM customers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND deleted_at IS NULL LIMIT 1`,
-    trimmedName,
-  );
-  if (existingByName) return existingByName as Customer;
-
-  // 3. Buat baru jika belum ada
+  // 3. Buat baru jika belum ada (termasuk jika nama sama tetapi nomor berbeda)
   const result = await db.runAsync(
     `INSERT INTO customers (name, phone) VALUES (?, ?)`,
     trimmedName,
@@ -157,22 +192,14 @@ export async function searchCustomers(options?: {
   const db = await getDatabase();
 
   const pageSize = Math.min(Math.max(options?.pageSize ?? 5, 1), 50);
+  const requestedPage = Math.max(options?.page ?? 0, 0);
   const search = (options?.search ?? "").replace(/\s+/g, " ").trim();
   const filter = buildCustomerFilter(search);
 
-  const countRow = await db.getFirstAsync<{ total: number }>(
-    `SELECT COUNT(*) AS total FROM customers WHERE ${filter.where}`,
-    ...filter.params,
-  );
-
-  const total = countRow?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.min(Math.max(options?.page ?? 0, 0), totalPages - 1);
-  const offset = page * pageSize;
-
-  const rows = search
-    ? await db.getAllAsync<Customer>(
-        `SELECT *
+  const runPageQuery = async (offset: number) => {
+    if (search) {
+      return db.getAllAsync<Customer & { total_count: number }>(
+        `SELECT *, COUNT(*) OVER() AS total_count
          FROM customers
          WHERE ${filter.where}
          ORDER BY
@@ -184,16 +211,40 @@ export async function searchCustomers(options?: {
         `${escapeLike(search)}%`,
         pageSize,
         offset,
-      )
-    : await db.getAllAsync<Customer>(
-        `SELECT *
-         FROM customers
-         WHERE ${filter.where}
-         ORDER BY id DESC
-         LIMIT ? OFFSET ?`,
-        pageSize,
-        offset,
       );
+    }
+
+    return db.getAllAsync<Customer & { total_count: number }>(
+      `SELECT *, COUNT(*) OVER() AS total_count
+       FROM customers
+       WHERE ${filter.where}
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`,
+      pageSize,
+      offset,
+    );
+  };
+
+  let page = requestedPage;
+  let rawRows = await runPageQuery(page * pageSize);
+
+  let total = rawRows.length > 0 ? Number(rawRows[0].total_count) : 0;
+
+  if (rawRows.length === 0 && page > 0) {
+    const countRow = await db.getFirstAsync<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM customers WHERE ${filter.where}`,
+      ...filter.params,
+    );
+    total = countRow?.total ?? 0;
+    const maxPages = Math.max(1, Math.ceil(total / pageSize));
+    page = Math.min(requestedPage, maxPages - 1);
+    if (total > 0) {
+      rawRows = await runPageQuery(page * pageSize);
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const rows: Customer[] = rawRows.map(({ total_count: _totalCount, ...customer }) => customer);
 
   return { rows, total, page, pageSize, totalPages };
 }

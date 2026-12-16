@@ -1,12 +1,10 @@
 import { router, useFocusEffect } from "expo-router";
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  PencilLine,
-  UsersRound,
-  X,
-} from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import PencilLine from "lucide-react-native/icons/pencil-line";
+import UsersRound from "lucide-react-native/icons/users-round";
+import X from "lucide-react-native/icons/x";
 import React, {
   memo,
   useCallback,
@@ -125,6 +123,7 @@ interface CustomerPickerProps {
   showErrors?: boolean;
   nameError?: string | null;
   phoneError?: string | null;
+  duplicateError?: string | null;
 }
 
 export function CustomerPicker({
@@ -139,6 +138,7 @@ export function CustomerPicker({
   showErrors = false,
   nameError,
   phoneError,
+  duplicateError,
 }: CustomerPickerProps) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
@@ -272,7 +272,9 @@ export function CustomerPicker({
             keyboardType="phone-pad"
             maxLength={20}
           />
-          {showErrors && phoneError ? (
+          {duplicateError ? (
+            <Text style={s.error}>{duplicateError}</Text>
+          ) : showErrors && phoneError ? (
             <Text style={s.error}>{phoneError}</Text>
           ) : (
             <Text style={s.helper}>

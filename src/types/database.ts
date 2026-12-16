@@ -228,6 +228,16 @@ export interface UpdateOrderInput {
   notes?: string | null;
 }
 
+export interface OrderMemberUsageDetail {
+  subscription_id: number;
+  member_no: string;
+  package_name: string;
+  quota_kg: number;
+  used_kg: number;
+  remaining_kg: number;
+  order_kg_used: number;
+}
+
 export interface OrderWithDetails extends Order {
   customer?: Customer | null;
   items: OrderItem[];
@@ -235,4 +245,6 @@ export interface OrderWithDetails extends Order {
   paid: number;
   remaining: number;
   status_history?: OrderStatusHistory[];
+  member_usage_details?: OrderMemberUsageDetail[];
+  created_subscription?: { id: number; member_no: string; package_name: string } | null;
 }

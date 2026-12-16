@@ -1,6 +1,11 @@
+import { FlashList } from "@shopify/flash-list";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { Award, Check, Plus, Send, Shirt } from "lucide-react-native";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Award from "lucide-react-native/icons/award";
+import Check from "lucide-react-native/icons/check";
+import Plus from "lucide-react-native/icons/plus";
+import Send from "lucide-react-native/icons/send";
+import Shirt from "lucide-react-native/icons/shirt";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -17,7 +22,10 @@ import { PrintButton } from "@/components/printer/PrintButton";
 import { PrinterSelectorModal } from "@/components/printer/PrinterSelectorModal";
 import { CustomerPicker, type CustomerMode } from "../../components/CustomerPicker";
 import { Button, Field, Page, money } from "../../components/ui";
-import { getCustomerById } from "../../repositories/customer.repository";
+import {
+  findDuplicateCustomerByNameAndPhone,
+  getCustomerById,
+} from "../../repositories/customer.repository";
 import { getServices } from "../../repositories/service.repository";
 import { InvoiceService } from "../../services/invoice.service";
 import { MemberService } from "../../services/member.service";
@@ -70,6 +78,26 @@ const UI = {
   redLight: "#FEE2E2",
 };
 
+const ServiceModalRow = memo(function ServiceModalRow({
+  service,
+  onSelect,
+}: {
+  service: Service;
+  onSelect: (service: Service) => void;
+}) {
+  return (
+    <Pressable onPress={() => onSelect(service)} style={s.modalItem}>
+      <View style={{ flex: 1 }}>
+        <Text style={s.modalItemName}>{service.name}</Text>
+        <Text style={s.muted}>
+          {service.category.toUpperCase()} · Per {service.unit}
+        </Text>
+      </View>
+      <Text style={s.modalItemPrice}>{money(service.price)}</Text>
+    </Pressable>
+  );
+});
+
 export default function CreateOrder() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const editing = Boolean(id);
@@ -86,6 +114,10 @@ export default function CreateOrder() {
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
   const [showErrors, setShowErrors] = useState(false);
+  const [duplicateCheck, setDuplicateCheck] = useState<{
+    key: string;
+    exists: boolean;
+  }>({ key: "", exists: false });
 
   // Membership & pilihan penggunaan
   const [activeSubscriptions, setActiveSubscriptions] = useState<
@@ -127,6 +159,7 @@ export default function CreateOrder() {
 
   const originalCustomerId = useRef<number | null>(null);
   const [hasExistingQuotaUsage, setHasExistingQuotaUsage] = useState(false);
+  const hasLoadedMasterRef = useRef(false);
 
   const clearModalTransitionTimer = useCallback(() => {
     if (modalTransitionTimerRef.current !== null) {
@@ -249,13 +282,15 @@ export default function CreateOrder() {
     router.replace("/orders");
   }, [clearModalTransitionTimer, clearReceiptFeedbackTimer]);
 
-  // Muat layanan & paket member
+  // Muat layanan & paket member (hanya tampilkan loading penuh saat mount awal)
   useFocusEffect(
     useCallback(() => {
       let active = true;
       const loadMaster = async () => {
         try {
-          setLoading(true);
+          if (!hasLoadedMasterRef.current) {
+            setLoading(true);
+          }
           const [svcList, pkgList] = await Promise.all([
             getServices(true),
             MemberService.getMemberPackages(),
@@ -263,8 +298,11 @@ export default function CreateOrder() {
           if (!active) return;
           setServices(svcList);
           setMemberPackages(pkgList);
+          hasLoadedMasterRef.current = true;
         } catch (err: any) {
-          Alert.alert("Gagal memuat data", err?.message || "Terjadi kesalahan.");
+          if (!hasLoadedMasterRef.current) {
+            Alert.alert("Gagal memuat data", err?.message || "Terjadi kesalahan.");
+          }
         } finally {
           if (active) setLoading(false);
         }
@@ -437,19 +475,25 @@ export default function CreateOrder() {
 
   const hasPackagePurchase = orderItems.some((i) => i.item_type === "package");
 
-  useEffect(() => {
-    if (isUsingActiveMemberPackage) {
-      setPaidInput("0");
-      return;
-    }
-    if (paymentType === "paid") {
-      setPaidInput(String(calculations.total));
-    } else if (paymentType === "unpaid") {
-      setPaidInput("0");
-    }
-  }, [paymentType, calculations.total, isUsingActiveMemberPackage]);
+  const effectivePaidInput = isUsingActiveMemberPackage
+    ? "0"
+    : hasPackagePurchase || paymentType === "paid"
+      ? String(calculations.total)
+      : paymentType === "unpaid"
+        ? "0"
+        : paidInput;
 
-  const handleAddService = (service: Service) => {
+  const handlePaidInputChange = useCallback(
+    (value: string) => {
+      setPaidInput(value);
+      if (paymentType !== "partial") {
+        setPaymentType("partial");
+      }
+    },
+    [paymentType],
+  );
+
+  const handleAddService = useCallback((service: Service) => {
     setOrderItems((prev) => [
       ...prev,
       {
@@ -466,7 +510,25 @@ export default function CreateOrder() {
       },
     ]);
     setServiceModalVisible(false);
-  };
+  }, []);
+
+  const filteredServices = useMemo(
+    () =>
+      services.filter(
+        (svc) =>
+          serviceCategoryFilter === "all" ||
+          svc.category === serviceCategoryFilter,
+      ),
+    [services, serviceCategoryFilter],
+  );
+
+  const serviceKeyExtractor = useCallback((item: Service) => String(item.id), []);
+  const renderServiceModalRow = useCallback(
+    ({ item }: { item: Service }) => (
+      <ServiceModalRow service={item} onSelect={handleAddService} />
+    ),
+    [handleAddService],
+  );
 
   const handleAddPackage = (pkg: MemberPackage) => {
     setOrderItems((prev) => [
@@ -498,21 +560,65 @@ export default function CreateOrder() {
   // Validasi pelanggan
   const trimmedName = normalizeName(manualName);
   const trimmedPhone = normalizePhone(manualPhone);
+  const manualDuplicateKey =
+    customerMode === "manual" && trimmedName && trimmedPhone
+      ? `${trimmedName.toLowerCase()}::${trimmedPhone}`
+      : "";
+
+  useEffect(() => {
+    if (!manualDuplicateKey || !trimmedName || !trimmedPhone) return;
+
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const existing = await findDuplicateCustomerByNameAndPhone(
+          trimmedName,
+          trimmedPhone,
+        );
+        if (active) {
+          setDuplicateCheck({
+            key: manualDuplicateKey,
+            exists: Boolean(existing),
+          });
+        }
+      } catch {
+        if (active) {
+          setDuplicateCheck({ key: manualDuplicateKey, exists: false });
+        }
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [manualDuplicateKey, trimmedName, trimmedPhone]);
+
   const nameError =
     customerMode === "manual" && !trimmedName ? "Nama pelanggan wajib diisi." : null;
   const phoneError =
     customerMode === "manual" && trimmedPhone && !isValidPhone(trimmedPhone)
       ? "Nomor WhatsApp tidak valid (8–15 digit)."
       : null;
+  const duplicateError =
+    Boolean(manualDuplicateKey) &&
+    duplicateCheck.key === manualDuplicateKey &&
+    duplicateCheck.exists
+      ? `Pelanggan "${trimmedName}" dengan nomor ${trimmedPhone} sudah terdaftar. Gunakan nomor lain atau pilih dari daftar pelanggan.`
+      : null;
 
   const customerValid =
     customerMode === "registered"
       ? Boolean(selectedCustomer)
-      : !nameError && !phoneError && trimmedName.length <= MAX_CUSTOMER_NAME_LENGTH;
+      : !nameError &&
+        !phoneError &&
+        !duplicateError &&
+        trimmedName.length <= MAX_CUSTOMER_NAME_LENGTH;
 
   const validateForm = (): string | null => {
     if (!customerValid) {
       setShowErrors(true);
+      if (duplicateError) return duplicateError;
       return customerMode === "manual"
         ? "Lengkapi data pelanggan terlebih dahulu."
         : "Pilih pelanggan terdaftar terlebih dahulu.";
@@ -550,7 +656,7 @@ export default function CreateOrder() {
       return "Diskon manual tidak boleh melebihi subtotal layanan.";
     }
 
-    const parsedPaid = Number(paidInput) || 0;
+    const parsedPaid = Number(effectivePaidInput) || 0;
     if (parsedPaid < 0 || parsedPaid > calculations.total) {
       return "Nominal pembayaran tidak valid.";
     }
@@ -573,41 +679,40 @@ export default function CreateOrder() {
         customerMode === "registered"
           ? { customer_id: selectedCustomer!.id }
           : {
-              customer_id: null,
-              customer_name: trimmedName,
-              customer_phone: trimmedPhone,
-            };
+            customer_id: null,
+            customer_name: trimmedName,
+            customer_phone: trimmedPhone,
+          };
 
       const itemsInput = isUsingActiveMemberPackage
         ? [
-            {
-              item_type: "service" as const,
-              service_id: null,
-              package_id: null,
-              quantity: memberKg,
-              use_subscription_id: selectedSubscription!.id,
-              notes: `Potong kuota paket ${
-                selectedSubscription!.package_name || selectedSubscription!.member_no
+          {
+            item_type: "service" as const,
+            service_id: null,
+            package_id: null,
+            quantity: memberKg,
+            use_subscription_id: selectedSubscription!.id,
+            notes: `Potong kuota paket ${selectedSubscription!.package_name || selectedSubscription!.member_no
               }`,
-            },
-          ]
+          },
+        ]
         : orderItems.map((item) => ({
-            item_type: item.item_type,
-            service_id: item.service_id ?? null,
-            package_id: item.package_id ?? null,
-            quantity: item.quantity,
-            use_subscription_id: null,
-            notes: item.notes ?? null,
-          }));
+          item_type: item.item_type,
+          service_id: item.service_id ?? null,
+          package_id: item.package_id ?? null,
+          quantity: item.quantity,
+          use_subscription_id: null,
+          notes: item.notes ?? null,
+        }));
 
-      const parsedPaid = Number(paidInput) || 0;
+      const parsedPaid = Number(effectivePaidInput) || 0;
       const initialPayment =
         !isUsingActiveMemberPackage && parsedPaid > 0
           ? {
-              amount: parsedPaid,
-              method: paymentMethod,
-              notes: "Pembayaran saat order dibuat",
-            }
+            amount: parsedPaid,
+            method: paymentMethod,
+            notes: "Pembayaran saat order dibuat",
+          }
           : undefined;
 
       if (editing) {
@@ -674,6 +779,7 @@ export default function CreateOrder() {
         showErrors={showErrors}
         nameError={nameError}
         phoneError={phoneError}
+        duplicateError={duplicateError}
       />
 
       {/* PILIHAN KETIKA ADA PAKET MEMBER AKTIF */}
@@ -823,7 +929,7 @@ export default function CreateOrder() {
                   quotaAvailable={0}
                   quotaEnabled={false}
                   onQuantityChange={(qty) => handleQuantityChange(item.tempId, qty)}
-                  onToggleQuota={() => {}}
+                  onToggleQuota={() => { }}
                   onRemove={() => handleRemoveItem(item.tempId)}
                 />
               ))}
@@ -955,8 +1061,8 @@ export default function CreateOrder() {
               <View style={{ marginTop: 12 }}>
                 <Field
                   label="Nominal Dibayar (Rp)"
-                  value={paidInput}
-                  onChangeText={setPaidInput}
+                  value={effectivePaidInput}
+                  onChangeText={handlePaidInputChange}
                   keyboardType="numeric"
                   placeholder="0"
                 />
@@ -1044,29 +1150,15 @@ export default function CreateOrder() {
               ))}
             </View>
 
-            <ScrollView style={{ maxHeight: 400 }}>
-              {services
-                .filter(
-                  (svc) =>
-                    serviceCategoryFilter === "all" ||
-                    svc.category === serviceCategoryFilter,
-                )
-                .map((svc) => (
-                  <Pressable
-                    key={svc.id}
-                    onPress={() => handleAddService(svc)}
-                    style={s.modalItem}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={s.modalItemName}>{svc.name}</Text>
-                      <Text style={s.muted}>
-                        {svc.category.toUpperCase()} · Per {svc.unit}
-                      </Text>
-                    </View>
-                    <Text style={s.modalItemPrice}>{money(svc.price)}</Text>
-                  </Pressable>
-                ))}
-            </ScrollView>
+            <View style={{ height: 400 }}>
+              <FlashList
+                data={filteredServices}
+                renderItem={renderServiceModalRow}
+                keyExtractor={serviceKeyExtractor}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              />
+            </View>
           </View>
         </View>
       </Modal>
