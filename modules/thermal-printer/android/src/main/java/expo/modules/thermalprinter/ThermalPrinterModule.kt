@@ -99,7 +99,7 @@ class ThermalPrinterModule : Module() {
       getBluetoothAdapter()?.isEnabled == true
     }
 
-    AsyncFunction("getBondedDevices") Coroutine {
+    AsyncFunction("getBondedDevices").Coroutine<List<Map<String, String>>> {
       withContext(Dispatchers.IO) {
         fetchBondedDevices()
       }
@@ -111,7 +111,7 @@ class ThermalPrinterModule : Module() {
       }
     }
 
-    AsyncFunction("isPrinterConnected") Coroutine {
+    AsyncFunction("isPrinterConnected").Coroutine<Boolean> {
       withContext(Dispatchers.IO) {
         synchronized(ioLock) {
           isSocketConnectedLocked()
@@ -119,7 +119,7 @@ class ThermalPrinterModule : Module() {
       }
     }
 
-    AsyncFunction("getConnectedPrinterAddress") Coroutine {
+    AsyncFunction("getConnectedPrinterAddress").Coroutine<String?> {
       withContext(Dispatchers.IO) {
         synchronized(ioLock) {
           if (isSocketConnectedLocked()) connectedAddress else null
@@ -127,7 +127,7 @@ class ThermalPrinterModule : Module() {
       }
     }
 
-    AsyncFunction("disconnectPrinter") Coroutine {
+    AsyncFunction("disconnectPrinter").Coroutine<Unit> {
       withContext(Dispatchers.IO) {
         disconnectInternal()
       }
